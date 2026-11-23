@@ -1,6 +1,6 @@
 [package]
 name = "spatie-crawler"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "A customizable, streaming web crawler with durable checkpoints"
@@ -42,7 +42,7 @@ tokio-tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-url = { version = "2", features = ["serde"] }
+url = { version = "2.5.9", features = ["serde"] }
 
 [dev-dependencies]
 axum = "0.8"

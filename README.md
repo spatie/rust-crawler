@@ -317,6 +317,21 @@ RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
 
 Tests use local fixture servers rather than public websites. The default suite needs no external service, browser, or API key. Run `cargo test --locked --test rendering -- --ignored` for the actual Chromium integration test; set `CHROME_PATH` if discovery cannot find it. Only in an already isolated container without sandbox support, set `RUST_CRAWLER_CHROME_NO_SANDBOX=1` for that test. Linux CI runs the Chromium test too. Cloudflare behavior is checked against local mock endpoints, not a live account. Shared discovery fixtures also run against the PHP reference during parity validation. Dependency fetching still needs network access on a cold cache. The minimum supported Rust version is 1.89. CI runs stable Rust on Linux, macOS, and Windows, plus a separate minimum-toolchain job. The toolchain file installs stable Rust with rustfmt and clippy. `.agents/setup` prepares the same tools and fetches locked dependencies in an Amp orb.
 
+### Publishing a release
+
+Pushing a `v*` tag starts [the release workflow](.github/workflows/release.yml). The tag must match the package version in `Cargo.toml`, and the tagged commit must be on `main`. The workflow runs the full CI matrix and verifies the packaged crate before publishing to crates.io. A failed check prevents publication. A branch push does not publish a release.
+
+An owner must configure [Trusted Publishing on crates.io](https://crates.io/crates/spatie-crawler/settings) once, with these values:
+
+- Repository owner: `spatie`
+- Repository name: `rust-crawler`
+- Workflow filename: `release.yml`
+- Environment: leave empty
+
+The workflow uses GitHub OIDC to get a short-lived publishing token. No crates.io API token needs to be stored in GitHub Secrets. See the [Trusted Publishing documentation](https://crates.io/docs/trusted-publishing).
+
+To release, update `package.version` in `Cargo.toml` and run `cargo check --locked`. If Cargo reports that the lockfile needs updating, run `cargo check` to update `Cargo.lock`. Commit both files, push to `main`, and wait for CI to pass. Then create and push the matching tag, for example `v0.2.0`. Pushing that tag authorizes publication of that version; published crate versions cannot be overwritten.
+
 ### Initial performance measurement
 
 A local Linux fixture with 1,000 HTML pages of about 68 KB each, up to ten links per page and concurrency 10 produced these medians over three alternating measured runs after one warmup each:
