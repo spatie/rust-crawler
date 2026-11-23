@@ -25,6 +25,8 @@ fn inspect(page: &Page) {
 
 Headers use reqwest's `HeaderMap`. Use `get_all` for repeated values. When serialized to JSON, non-UTF-8 bodies use a `base64` object instead of a string; repeated and non-text headers are preserved too.
 
+<a id="transfer-statistics"></a>
+
 ## Transfer statistics
 
 Each page includes transfer statistics and timings in milliseconds:
@@ -68,6 +70,8 @@ fn headings(page: &Page) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 ```
 
 Keep the returned DOM when making several queries, so you don't parse the body again. Common metadata and links are already available in `page.document`; see [extracting resources](../configuring-the-crawler/extracting-resources.md).
+
+<a id="http-and-transport-failures"></a>
 
 ## HTTP and transport failures
 

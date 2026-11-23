@@ -70,6 +70,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 This processes another batch of up to ten URLs, up to 1,000 attempts and one hour across executions. Use the same seed and reapply your configuration: the database stores crawl state, not headers, filters or renderer settings. A different seed is rejected. Use a new database for a fresh crawl.
 
+<a id="checkpoint-guarantees"></a>
+
 ## Checkpoint guarantees
 
 ### Recovery and limits

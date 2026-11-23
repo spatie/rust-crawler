@@ -62,6 +62,8 @@ By default, `HtmlExtractor` extracts page links, including next/previous and alt
 
 The crawler runs extraction on Tokio's blocking pool. A replacement extractor should set `may_index`, `may_follow` and `is_sitemap` for its supported formats. `Document::default()` permits indexing and following. Delegating to `HtmlExtractor` preserves metadata and HTML robots rules; the crawler applies `X-Robots-Tag` headers afterward.
 
+<a id="crawling-sitemaps"></a>
+
 ## Crawling sitemaps
 
 There is a built-in option to discover sitemaps in addition to following links. It supports sitemap index files:

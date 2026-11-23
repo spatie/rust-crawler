@@ -7,6 +7,8 @@ When crawling a site, the crawler stores URLs to be crawled in a queue. By defau
 
 You can write your own store by implementing `CrawlStore`. A store keeps queued URLs, deduplication keys, terminal outcomes and cumulative limits. Use only one active scheduler per store; see [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees).
 
+<a id="url-normalization"></a>
+
 ## URL normalization
 
 The built-in stores normalize URLs before using them as deduplication keys. Use `spatie_crawler::url_key` to apply the same rules in a custom store:

@@ -23,6 +23,8 @@ Concurrency must be positive. Set it to 1 to crawl URLs one by one. It bounds pa
 
 These bounds are not a global memory ceiling. Concurrent response bodies, parsed documents, browser state and queued events all consume memory. The default `MemoryStore` also retains discovered URL identities. Use `SqliteStore` for an on-disk frontier, and set [response and crawl limits](setting-crawl-limits.md) for your workload.
 
+<a id="request-delay"></a>
+
 ## Request delay
 
 By default, there is no delay between requests. In some cases you might get rate limited when crawling too aggressively. You can add a pause between request starts using the `delay` method. It accepts a `Duration` and applies per origin, not across the whole crawl.

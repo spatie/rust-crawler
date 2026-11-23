@@ -124,6 +124,8 @@ A custom renderer manages its browser or service lifecycle. Honor the request's 
 
 If you've registered a renderer but want to disable it, set `.render_mode(RenderMode::Never)` on the builder. Without a registered renderer, no mode executes JavaScript.
 
+<a id="browser-safety"></a>
+
 ## Browser safety
 
 The HTTP fetcher's [network safeguards](../configuring-the-crawler/configuring-requests.md#network-safety) do not protect browser requests. Scripts, frames, workers, WebSockets and subresources can reach the browser's host network. Main-page URL checks are not an SSRF firewall. Use OS/container network isolation before rendering untrusted sites, whether locally or through a remote service.

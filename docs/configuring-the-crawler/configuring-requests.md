@@ -5,6 +5,8 @@ weight: 4
 
 Use `Crawler::builder()` for headers, the request timeout and retries. Use `HttpFetcher::builder()` for connection settings, cookies, query parameters and middleware, then pass it to `.fetcher(...)`.
 
+<a id="user-agent"></a>
+
 ## User agent
 
 By default, the crawler identifies itself as `SpatieCrawler/0.1`. You can set a custom user agent using the `user_agent` method.
@@ -37,6 +39,8 @@ fn extra_headers() -> spatie_crawler::Result<Crawler> {
 ```
 
 The headers are merged with the default headers. You can call `header` multiple times. Each call replaces the previous value for that name. Invalid header names or values cause `.build()` to fail. Headers also reach robots.txt requests. See [network safety](#network-safety) before adding secret headers.
+
+<a id="timeouts"></a>
 
 ## Timeouts
 
@@ -299,6 +303,8 @@ Setting the cap to zero refuses the first redirect instead of returning its 3xx 
 ## Streaming responses
 
 The built-in transport always reads bodies in chunks with a decompressed-size cap, then retains the accepted body as bytes. There is no separate streaming toggle or streaming-body event API. See [response filtering](handling-responses.md).
+
+<a id="network-safety"></a>
 
 ## Network safety
 

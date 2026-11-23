@@ -3,6 +3,8 @@ title: Response filtering
 weight: 5
 ---
 
+<a id="maximum-response-size"></a>
+
 ## Maximum response size
 
 Most HTML pages are quite small, but the crawler could accidentally pick up on large files such as PDFs and MP3s. To keep memory usage low, the default response-body limit is 2 MiB, or `2 * 1024 * 1024` bytes.
@@ -41,6 +43,8 @@ Extraction and response hooks see the retained prefix, so links or metadata beyo
 The scheduler applies the policy to custom-fetcher bodies and again after rendering and response hooks. `FakeFetcher` honors it too. Custom transports receive `FetchRequest::body_policy` and `max_bytes`; see their [safety responsibilities](configuring-requests.md#network-safety). Built-in browser renderers still reject oversized captured HTML, even in prefix mode.
 
 The cap limits individual responses, not total process memory. Concurrent bodies, extraction, events and the URL queue need additional memory. See [browser safety](../advanced-usage/rendering-javascript.md#browser-safety) for renderer limits.
+
+<a id="allowed-mime-types"></a>
 
 ## Allowed MIME types
 
