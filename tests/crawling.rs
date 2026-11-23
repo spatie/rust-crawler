@@ -27,7 +27,6 @@ struct StateData {
     hits: Mutex<HashMap<String, usize>>,
     active: AtomicUsize,
     peak: AtomicUsize,
-    starts: Mutex<Vec<std::time::Instant>>,
 }
 
 struct Site {
@@ -138,7 +137,6 @@ async fn page(
             "<a href='/work/1'>1</a><a href='/work/2'>2</a><a href='/work/3'>3</a><a href='/work/4'>4</a>",
         ),
         path if path.starts_with("work/") => {
-            state.starts.lock().unwrap().push(std::time::Instant::now());
             let active = state.active.fetch_add(1, Ordering::SeqCst) + 1;
             state.peak.fetch_max(active, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_millis(80)).await;
@@ -385,28 +383,47 @@ async fn bounded_concurrency_still_overlaps_requests() {
     assert_eq!(site.data.peak.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn delay_spaces_request_starts_without_serializing_entire_responses() {
-    let site = Site::start().await;
-    let crawler = Crawler::builder(format!("{}fan", site.url))
+    use tokio::time::Instant;
+
+    #[derive(Clone, Default)]
+    struct DelayedFetcher {
+        requests: Arc<Mutex<Vec<(Instant, Instant)>>>,
+    }
+
+    #[async_trait]
+    impl Fetcher for DelayedFetcher {
+        async fn fetch(&self, request: FetchRequest) -> spatie_crawler::Result<FetchResponse> {
+            let start = Instant::now();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            self.requests.lock().unwrap().push((start, Instant::now()));
+            Ok(FetchResponse::new(request.url, 200, ""))
+        }
+    }
+
+    let fetcher = DelayedFetcher::default();
+    let crawler = Crawler::builder("https://fixture.test/work/1")
         .unwrap()
-        .fetcher(
-            HttpFetcher::builder()
-                .allow_private_networks(true)
-                .build()
-                .unwrap(),
-        )
+        .fetcher(fetcher.clone())
+        .respect_robots(false)
+        .seed_urls(["/work/2", "/work/3", "/work/4"])
+        .max_depth(0)
         .concurrency(4)
         .delay(Duration::from_millis(25))
         .build()
         .unwrap();
-    collect(crawler.crawl()).await;
-    let starts = site.data.starts.lock().unwrap();
-    assert_eq!(starts.len(), 4);
-    for pair in starts.windows(2) {
-        assert!(pair[1].duration_since(pair[0]) >= Duration::from_millis(20));
+    let (pages, _, reason, progress) = collect(crawler.crawl()).await;
+    assert_eq!(reason, FinishReason::Completed);
+    assert_eq!(pages.len(), 4);
+    assert_eq!(progress.failed, 0);
+    let mut requests = fetcher.requests.lock().unwrap().clone();
+    requests.sort_by_key(|request| request.0);
+    assert_eq!(requests.len(), 4);
+    for pair in requests.windows(2) {
+        assert!(pair[1].0 - pair[0].0 >= Duration::from_millis(25));
     }
-    assert!(site.data.peak.load(Ordering::SeqCst) > 1);
+    assert!(requests.windows(2).any(|pair| pair[1].0 < pair[0].1));
 }
 
 #[tokio::test]
@@ -514,13 +531,7 @@ struct FixtureFetcher;
 #[async_trait]
 impl Fetcher for FixtureFetcher {
     async fn fetch(&self, request: FetchRequest) -> spatie_crawler::Result<FetchResponse> {
-        Ok(FetchResponse {
-            final_url: request.url,
-            status: 200,
-            headers: [("content-type".into(), "text/html".into())].into(),
-            redirects: vec![],
-            body: "<p>raw</p>".into(),
-        })
+        FetchResponse::new(request.url, 200, "<p>raw</p>").header("content-type", "text/html")
     }
 }
 struct FixtureRenderer;
@@ -694,13 +705,7 @@ impl Fetcher for FanoutFetcher {
         } else {
             "<p>Done</p>".into()
         };
-        Ok(FetchResponse {
-            final_url: request.url,
-            status: 200,
-            headers: [("content-type".into(), "text/html".into())].into(),
-            redirects: vec![],
-            body: body.into(),
-        })
+        FetchResponse::new(request.url, 200, body).header("content-type", "text/html")
     }
 }
 

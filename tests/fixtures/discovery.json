@@ -1,0 +1,83 @@
+[
+  {
+    "name": "links_base_dot_segments_and_fragments",
+    "parser": "html",
+    "base_url": "https://example.com/dir/page",
+    "content_type": "text/html; charset=UTF-8",
+    "resources": [],
+    "body": "<html><head><base href='https://example.com/assets/'></head><body><a href='a/../about#top'>About</a><a href='about#duplicate'>Duplicate</a><a href='//other.example.com/page'>Other</a><a href='mailto:mail@example.com'>Email</a><a href='tel:123'>Phone</a><a href='javascript:void(0)'>Script</a><a href='/tel:123'>Broken phone</a><a rel='nofollow' href='/private'>Private</a><link rel='next' href='?page=2'><link hreflang='nl' href='/nl'></body></html>",
+    "links": [
+      {"url": "https://example.com/assets/about", "resource_type": "link"},
+      {"url": "https://other.example.com/page", "resource_type": "link"},
+      {"url": "https://example.com/assets/?page=2", "resource_type": "link"},
+      {"url": "https://example.com/nl", "resource_type": "link"}
+    ],
+    "malformed_urls": []
+  },
+  {
+    "name": "all_php_resource_discovery_variants",
+    "parser": "html",
+    "base_url": "https://example.com/page",
+    "content_type": "text/html",
+    "resources": ["image", "script", "stylesheet", "open_graph_image"],
+    "body": "<html><head><base href='/assets/'><script src='app.js'></script><link rel='modulepreload' href='module.js'><link rel='stylesheet' href='style.css'><link type='text/css' href='typed.css'><link rel='preload' as='style' href='preloaded.css'><meta property='og:image' content='og.jpg'><meta property='twitter:image' content='twitter.jpg'></head><body><img src='logo.png'><img data-src='lazy.jpg'><img src='data:image/png,ignored'></body></html>",
+    "links": [
+      {"url": "https://example.com/assets/app.js", "resource_type": "script"},
+      {"url": "https://example.com/assets/module.js", "resource_type": "script"},
+      {"url": "https://example.com/assets/style.css", "resource_type": "stylesheet"},
+      {"url": "https://example.com/assets/typed.css", "resource_type": "stylesheet"},
+      {"url": "https://example.com/assets/preloaded.css", "resource_type": "stylesheet"},
+      {"url": "https://example.com/assets/og.jpg", "resource_type": "open_graph_image"},
+      {"url": "https://example.com/assets/twitter.jpg", "resource_type": "open_graph_image"},
+      {"url": "https://example.com/assets/logo.png", "resource_type": "image"},
+      {"url": "https://example.com/assets/lazy.jpg", "resource_type": "image"}
+    ],
+    "malformed_urls": []
+  },
+  {
+    "name": "resources_are_opt_in",
+    "parser": "html",
+    "base_url": "https://example.com/",
+    "content_type": "text/html",
+    "resources": [],
+    "body": "<html><head><script src='/app.js'></script><link as='style' href='/style.css'><meta property='og:image' content='/og.jpg'></head><body><img src='/image.png'><a href='/page'>Page</a></body></html>",
+    "links": [{"url": "https://example.com/page", "resource_type": "link"}],
+    "malformed_urls": []
+  },
+  {
+    "name": "malformed_links_remain_observable",
+    "parser": "html",
+    "base_url": "https://example.com/",
+    "content_type": "text/html",
+    "resources": ["image"],
+    "body": "<html><body><a href='https://example.com/path\ttrap'>Control</a><a href='https:///missing-host'>Missing host</a><img src='http://[invalid'><a href='/normal'>Normal</a></body></html>",
+    "links": [{"url": "https://example.com/normal", "resource_type": "link"}],
+    "malformed_urls": ["https://example.com/path\ttrap", "https:///missing-host", "http://[invalid"]
+  },
+  {
+    "name": "sitemap_index",
+    "parser": "sitemap",
+    "base_url": "https://example.com/sitemap.xml",
+    "content_type": "application/xml",
+    "resources": [],
+    "body": "<?xml version='1.0'?><sitemapindex xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'><sitemap><loc>https://example.com/one.xml</loc></sitemap><sitemap><loc>https://example.com/two.xml</loc></sitemap><sitemap><loc>https://example.com/one.xml</loc></sitemap></sitemapindex>",
+    "links": [
+      {"url": "https://example.com/one.xml", "resource_type": "sitemap"},
+      {"url": "https://example.com/two.xml", "resource_type": "sitemap"}
+    ],
+    "malformed_urls": []
+  },
+  {
+    "name": "sitemap_namespaces_entities_and_image_extensions",
+    "parser": "sitemap",
+    "base_url": "https://example.com/sitemap.xml",
+    "content_type": "Text/XML; charset=utf-8",
+    "resources": [],
+    "body": "<?xml version='1.0'?><sm:urlset xmlns:sm='http://www.sitemaps.org/schemas/sitemap/0.9' xmlns:image='http://www.google.com/schemas/sitemap-image/1.1'><sm:url><sm:loc>https://example.com/page?a=1&amp;b=2</sm:loc><image:image><image:loc>https://example.com/image.jpg</image:loc></image:image></sm:url><sm:url><sm:loc><![CDATA[https://example.com/other?a=1&b=2]]></sm:loc></sm:url><sm:url><sm:loc>mailto:mail@example.com</sm:loc></sm:url></sm:urlset>",
+    "links": [
+      {"url": "https://example.com/page?a=1&b=2", "resource_type": "link"},
+      {"url": "https://example.com/other?a=1&b=2", "resource_type": "link"}
+    ],
+    "malformed_urls": []
+  }
+]

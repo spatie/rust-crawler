@@ -62,6 +62,100 @@ fn resolves_asymmetric_base_urls_and_keeps_first_text() {
         invalid.links[0].url.as_str(),
         "https://origin.test/dir/child"
     );
+    let late = extract(
+        HtmlExtractor::default(),
+        "<a href='child'>early</a><base href='/late/'>",
+    );
+    assert_eq!(late.links[0].url.as_str(), "https://origin.test/late/child");
+}
+
+#[test]
+fn decodes_html_entities_with_distinct_attribute_and_text_rules() {
+    let document = extract(
+        HtmlExtractor::default(),
+        r#"<title>A &amp; B &#x1f980;</title><svg><path/></svg>
+        <meta name='description' content='named &notit; numeric &#128; &quot;quote&quot;'>
+        <a href='child?raw=&notit;&amp;x=&#49;'>one<span> &notit; &#x80; </span>&lt;b&gt;</a>
+        <base href='/changed/'>"#,
+    );
+    assert_eq!(document.title.as_deref(), Some("A & B 🦀"));
+    assert_eq!(
+        document.description.as_deref(),
+        Some("named &notit; numeric € \"quote\"")
+    );
+    assert_eq!(
+        document.links[0].url.as_str(),
+        "https://origin.test/changed/child?raw=&notit;&x=1"
+    );
+    assert_eq!(
+        document.links[0].link_text.as_deref(),
+        Some("one ¬it; € <b>")
+    );
+    let long = extract(
+        HtmlExtractor::default(),
+        &format!("<a href='/long'>{}&amp;end</a>", " ".repeat(20_000)),
+    );
+    assert_eq!(long.links[0].link_text.as_deref(), Some("&end"));
+
+    let shifted = extract(
+        HtmlExtractor::default().extract_all(),
+        &format!(
+            "<p>{}</p><A HREF=child?x=1&amp;y=2 href='/ignored' rel>é &#x1f980;</A>\
+             <IMG SRC=/photo alt>\
+             <META NAME=description CONTENT='vélo &amp; café'>",
+            "é🦀".repeat(4096)
+        ),
+    );
+    let urls: Vec<_> = shifted.links.iter().map(|link| link.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        [
+            "https://origin.test/dir/child?x=1&y=2",
+            "https://origin.test/photo",
+        ]
+    );
+    assert_eq!(shifted.links[0].link_text.as_deref(), Some("é 🦀"));
+    assert_eq!(shifted.description.as_deref(), Some("vélo & café"));
+}
+
+#[test]
+fn preserves_html_tree_repair_in_templates_and_misnested_anchors() {
+    let template = extract(
+        HtmlExtractor::default(),
+        "<template><html lang='nl'><a href='/one'>inside</a></template>",
+    );
+    assert_eq!(template.metadata.language, None);
+    assert_eq!(template.links[0].link_text.as_deref(), Some("inside"));
+    let misnested = extract(
+        HtmlExtractor::default(),
+        "<b><a href='/one'><h1>one &amp; two</a>",
+    );
+    assert_eq!(misnested.links.len(), 1);
+    assert_eq!(misnested.links[0].url.path(), "/one");
+    assert_eq!(misnested.links[0].link_text, None);
+    let nested = extract(
+        HtmlExtractor::default(),
+        "<a href='/outer'>outer<a href='/inner'>inner</a>tail",
+    );
+    let texts: Vec<_> = nested
+        .links
+        .iter()
+        .map(|link| link.link_text.as_deref())
+        .collect();
+    assert_eq!(texts, [Some("outer"), Some("inner")]);
+    let without_href = extract(
+        HtmlExtractor::default(),
+        "<a href='/outer'>outer<a>inner</a>tail",
+    );
+    assert_eq!(without_href.links.len(), 1);
+    assert_eq!(without_href.links[0].link_text.as_deref(), Some("outer"));
+    let foreign = extract(
+        HtmlExtractor::default(),
+        "<svg/><math/><a href='/after'>after</a>",
+    );
+    assert_eq!(foreign.links.len(), 1);
+    assert_eq!(foreign.links[0].url.path(), "/after");
+    assert_eq!(foreign.links[0].link_text.as_deref(), Some("after"));
 }
 
 #[test]
@@ -103,14 +197,7 @@ fn extracts_opt_in_resources_and_deduplicates_per_type() {
         <meta property="og:image" content="/same"><meta name="twitter:image" content="/social.png">
     "#;
     assert_eq!(extract(HtmlExtractor::default(), html).links.len(), 1);
-    let document = extract(
-        HtmlExtractor::default()
-            .also_extract(ResourceType::Image)
-            .also_extract(ResourceType::Script)
-            .also_extract(ResourceType::Stylesheet)
-            .also_extract(ResourceType::OpenGraphImage),
-        html,
-    );
+    let document = extract(HtmlExtractor::default().extract_all(), html);
     let resources: Vec<_> = document
         .links
         .iter()
@@ -199,6 +286,8 @@ fn extracts_sitemaps_by_expanded_namespace_not_local_name() {
             "<sitemapindex{namespace}><sitemap><loc>/one.xml#part</loc></sitemap><sitemap><loc>/one.xml</loc></sitemap></sitemapindex>"
         ), &base, "text/xml").unwrap();
         assert_eq!(document.links.len(), 1);
+        assert!(document.is_sitemap);
+        assert_eq!(document.links[0].resource_type, ResourceType::Sitemap);
         assert_eq!(
             document.links[0].url.as_str(),
             "https://example.test/one.xml"
@@ -312,4 +401,269 @@ fn empty_and_non_html_documents_are_empty() {
         assert!(document.links.is_empty() && document.markdown.is_none());
         assert!(document.may_index && document.may_follow);
     }
+    let extractor = HtmlExtractor::default().also_parse_mime_type(" TEXT/PLAIN ");
+    let document = extractor
+        .extract("<a href='/yes'>Yes</a>", &base, "Text/Plain; charset=utf-8")
+        .unwrap();
+    assert_eq!(document.links[0].url.as_str(), "https://example.test/yes");
+    assert!(
+        extractor
+            .extract("<a href='/no'>No</a>", &base, "application/json")
+            .unwrap()
+            .links
+            .is_empty()
+    );
+}
+
+#[test]
+fn shared_php_discovery_fixtures() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        base_url: Url,
+        content_type: String,
+        resources: Vec<ResourceType>,
+        body: String,
+        links: Vec<ExpectedLink>,
+        malformed_urls: Vec<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct ExpectedLink {
+        url: String,
+        resource_type: ResourceType,
+    }
+    let cases: Vec<Case> = serde_json::from_str(include_str!("fixtures/discovery.json")).unwrap();
+    for case in cases {
+        let mut extractor = HtmlExtractor::default();
+        for resource in case.resources {
+            extractor = extractor.also_extract(resource);
+        }
+        let document = extractor
+            .extract(&case.body, &case.base_url, &case.content_type)
+            .unwrap();
+        let mut actual: Vec<_> = document
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.url.to_string(),
+                    serde_json::to_string(&link.resource_type).unwrap(),
+                )
+            })
+            .collect();
+        let mut expected: Vec<_> = case
+            .links
+            .iter()
+            .map(|link| {
+                (
+                    link.url.clone(),
+                    serde_json::to_string(&link.resource_type).unwrap(),
+                )
+            })
+            .collect();
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected, "{}", case.name);
+        let actual: Vec<_> = document
+            .malformed_links
+            .iter()
+            .map(|link| &link.url)
+            .collect();
+        assert_eq!(
+            actual,
+            case.malformed_urls.iter().collect::<Vec<_>>(),
+            "{}",
+            case.name
+        );
+        assert!(
+            document
+                .malformed_links
+                .iter()
+                .all(|link| !link.error.is_empty())
+        );
+    }
+}
+
+#[test]
+fn extracts_structured_metadata_independently_of_markdown_selection() {
+    let document = extract(
+        HtmlExtractor::default()
+            .markdown(true)
+            .include_selector("main")
+            .unwrap(),
+        r#"<html lang="nl-BE"><head><base href="/assets/">
+        <title>A &amp; B</title><meta name="DESCRIPTION" content=" First description ">
+        <meta name="description" content="Ignored second description">
+        <link rel="alternate canonical" href="../canonical?key=value">
+        <meta property="OG:title" content="Social title">
+        <meta property="og:image" content="/one.jpg"><meta property="og:image" content="/two.jpg">
+        </head><body><main>Selected content</main></body></html>"#,
+    );
+    assert_eq!(document.metadata.title, document.title);
+    assert_eq!(document.metadata.description, document.description);
+    assert_eq!(
+        document.metadata.description.as_deref(),
+        Some("First description")
+    );
+    assert_eq!(document.metadata.language.as_deref(), Some("nl-BE"));
+    assert_eq!(
+        document.metadata.canonical.as_ref().unwrap().as_str(),
+        "https://origin.test/canonical?key=value"
+    );
+    assert_eq!(document.metadata.open_graph["og:title"], ["Social title"]);
+    assert_eq!(
+        document.metadata.open_graph["og:image"],
+        ["/one.jpg", "/two.jpg"]
+    );
+    assert_eq!(document.markdown.as_deref(), Some("Selected content"));
+    assert!(document.links.is_empty());
+    let decoded: Document =
+        serde_json::from_str(&serde_json::to_string(&document).unwrap()).unwrap();
+    assert_eq!(decoded.metadata, document.metadata);
+    let defaults: Document = serde_json::from_str("{}").unwrap();
+    assert!(defaults.malformed_links.is_empty());
+    assert!(defaults.metadata.open_graph.is_empty());
+}
+
+#[test]
+fn rejects_whatwg_repairs_and_preserves_raw_malformed_references() {
+    for reference in [
+        "https:///missing-host",
+        "HTTPS:///missing-host",
+        "https:/missing-host",
+        "https:missing-host",
+        "https://",
+        "//",
+        "///missing-host",
+        "http://?query",
+        "http://[invalid",
+        "https://example.test:invalid/",
+        "https://example.test/path\ttrap",
+        "https://example.test/path\ntrap",
+        "https://example.test/path\u{7f}trap",
+        "https://example.test\\repaired",
+    ] {
+        let document = extract(
+            HtmlExtractor::default().also_extract(ResourceType::Image),
+            &format!("<a href='{reference}'>Bad link</a><img src='{reference}'>"),
+        );
+        assert!(document.links.is_empty(), "{reference:?}");
+        assert_eq!(document.malformed_links.len(), 2, "{reference:?}");
+        assert_eq!(document.malformed_links[0].url, reference);
+        assert!(!document.malformed_links[0].error.is_empty());
+        assert_eq!(
+            document.malformed_links[0].resource_type,
+            ResourceType::Link
+        );
+        assert_eq!(
+            document.malformed_links[0].link_text.as_deref(),
+            Some("Bad link")
+        );
+        assert_eq!(document.malformed_links[1].url, reference);
+        assert_eq!(
+            document.malformed_links[1].resource_type,
+            ResourceType::Image
+        );
+        assert_eq!(document.malformed_links[1].link_text, None);
+        let decoded: Document =
+            serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        assert_eq!(decoded.malformed_links, document.malformed_links);
+    }
+    let document = extract(HtmlExtractor::default(), "<img src='http://[invalid'>");
+    assert!(document.malformed_links.is_empty());
+    let document = extract(
+        HtmlExtractor::default(),
+        "<base href='https:///invalid'><a href='child'>Child</a>",
+    );
+    assert_eq!(
+        document.links[0].url.as_str(),
+        "https://origin.test/dir/child"
+    );
+}
+
+#[test]
+fn stylesheet_hints_and_language_links_do_not_require_rel() {
+    let document = extract(
+        HtmlExtractor::default().also_extract(ResourceType::Stylesheet),
+        "<link as='STYLE' href='/preloaded.css'><link type='TEXT/CSS' href='/typed.css'>\
+         <link rel='nofollow stylesheet' href='/protected.css'><link hreflang='de' href='/de'>",
+    );
+    assert_eq!(document.links.len(), 4);
+    assert_eq!(document.links[2].resource_type, ResourceType::Stylesheet);
+    assert_eq!(document.links[3].resource_type, ResourceType::Link);
+}
+
+#[test]
+fn accepts_missing_html_content_type_and_xml_variants() {
+    let base = Url::parse("https://example.test/").unwrap();
+    for mime in ["", "TEXT/HTML; charset=UTF-8", "Application/XHTML+XML"] {
+        let document = HtmlExtractor::default()
+            .extract("<a href='/page'>Page</a>", &base, mime)
+            .unwrap();
+        assert_eq!(document.links.len(), 1, "{mime}");
+    }
+    for mime in ["application/xml", "text/xml", "application/sitemap+xml"] {
+        let document = HtmlExtractor::default().extract(
+            "<urlset><url><loc>https:///missing</loc></url><url><loc>https://example.test/page</loc></url></urlset>",
+            &base, mime,
+        ).unwrap();
+        assert_eq!(document.links.len(), 1);
+        assert_eq!(document.malformed_links.len(), 1);
+    }
+}
+
+#[test]
+fn identifies_empty_sitemaps_and_distinguishes_nested_indexes_from_page_targets() {
+    let base = Url::parse("https://example.test/").unwrap();
+    for root in ["urlset", "sitemapindex"] {
+        for namespace in ["", " xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'"] {
+            for body in [
+                format!("<{root}{namespace}/>"),
+                format!("<{root}{namespace}></{root}>"),
+            ] {
+                let document = HtmlExtractor::default()
+                    .extract(&body, &base, "application/xml")
+                    .unwrap();
+                assert!(document.is_sitemap, "{body}");
+                assert!(document.links.is_empty());
+            }
+        }
+    }
+    for (body, is_sitemap, resource) in [
+        (
+            "<urlset><url><loc>/page</loc></url></urlset>",
+            true,
+            Some(ResourceType::Link),
+        ),
+        (
+            "<urlset><url><loc>\n  https://example.test/tel:123\n</loc></url></urlset>",
+            true,
+            Some(ResourceType::Link),
+        ),
+        (
+            "<sitemapindex><sitemap><loc>/nested.xml</loc></sitemap></sitemapindex>",
+            true,
+            Some(ResourceType::Sitemap),
+        ),
+        (
+            "<feed><entry><loc>/not-a-sitemap</loc></entry></feed>",
+            false,
+            None,
+        ),
+        ("<urlset xmlns='urn:not-sitemaps'/>", false, None),
+    ] {
+        let document = HtmlExtractor::default()
+            .extract(body, &base, "application/xml")
+            .unwrap();
+        assert_eq!(document.is_sitemap, is_sitemap, "{body}");
+        assert_eq!(
+            document.links.first().map(|link| link.resource_type),
+            resource
+        );
+        let decoded: Document =
+            serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        assert_eq!(decoded.is_sitemap, is_sitemap);
+    }
+    assert!(!Document::default().is_sitemap);
+    assert!(!serde_json::from_str::<Document>("{}").unwrap().is_sitemap);
 }

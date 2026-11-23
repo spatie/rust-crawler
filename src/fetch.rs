@@ -1,21 +1,35 @@
 use std::{
-    collections::BTreeMap,
+    collections::HashSet,
     net::{IpAddr, SocketAddr},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use async_trait::async_trait;
+use base64::Engine;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use reqwest::{
     Client,
-    header::{HeaderMap, HeaderValue, LOCATION},
+    cookie::Jar,
+    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION},
     redirect::Policy,
 };
+use serde::{Deserialize, Serialize};
 use url::Url;
 
-use crate::{CrawlPolicy, Error, Result};
+use crate::{CrawlPolicy, Error, Result, TransferStatistics};
+
+/// How to handle a response body that reaches the configured byte limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseBodyPolicy {
+    /// Read to EOF and reject bodies larger than the limit.
+    #[default]
+    Reject,
+    /// Keep at most the limit and stop reading as soon as it is reached.
+    Prefix,
+}
 
 /// Passed to custom transports, including the policy for every redirect target.
 #[derive(Clone)]
@@ -23,29 +37,156 @@ pub struct FetchRequest {
     pub url: Url,
     pub headers: HeaderMap,
     pub max_bytes: usize,
+    pub body_policy: ResponseBodyPolicy,
     pub timeout: Duration,
     pub redirect_policy: Arc<dyn CrawlPolicy>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FetchResponse {
     pub final_url: Url,
     pub status: u16,
-    pub headers: BTreeMap<String, String>,
+    #[serde(with = "header_map")]
+    pub headers: HeaderMap,
     pub redirects: Vec<Url>,
+    #[serde(with = "crate::types::body_bytes")]
     pub body: Bytes,
+    pub statistics: TransferStatistics,
+}
+
+/// Lossless serde support for headers, including JSON's non-text values.
+/// Values are arrays of strings or byte arrays; unlike `http-serde`, non-text
+/// values are not silently discarded when the serializer is human-readable.
+pub mod header_map {
+    use std::collections::BTreeMap;
+
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Values {
+        One(Value),
+        Many(Vec<Value>),
+    }
+
+    pub fn serialize<S: Serializer>(
+        headers: &HeaderMap,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        let values: BTreeMap<_, Vec<_>> = headers
+            .keys()
+            .map(|name| {
+                let values = headers
+                    .get_all(name)
+                    .iter()
+                    .map(|value| match value.to_str() {
+                        Ok(text) => Value::Text(text.to_owned()),
+                        Err(_) => Value::Bytes(value.as_bytes().to_owned()),
+                    })
+                    .collect();
+                (name.as_str(), values)
+            })
+            .collect();
+        values.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<HeaderMap, D::Error> {
+        let values = BTreeMap::<String, Values>::deserialize(deserializer)?;
+        let mut headers = HeaderMap::new();
+        for (name, values) in values {
+            let name = HeaderName::from_bytes(name.as_bytes()).map_err(D::Error::custom)?;
+            let values = match values {
+                Values::One(value) => vec![value],
+                Values::Many(values) => values,
+            };
+            for value in values {
+                let bytes = match value {
+                    Value::Text(text) => text.into_bytes(),
+                    Value::Bytes(bytes) => bytes,
+                };
+                let value = HeaderValue::from_bytes(&bytes).map_err(D::Error::custom)?;
+                headers.append(name.clone(), value);
+            }
+        }
+        Ok(headers)
+    }
 }
 
 impl FetchResponse {
+    pub(crate) fn limit_body(&mut self, limit: usize, policy: ResponseBodyPolicy) -> Result<()> {
+        if self.body.len() > limit {
+            match policy {
+                ResponseBodyPolicy::Reject => return Err(Error::ResponseTooLarge(limit)),
+                ResponseBodyPolicy::Prefix => self.body.truncate(limit),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn new(url: Url, status: u16, body: impl Into<Bytes>) -> Self {
+        Self {
+            final_url: url,
+            status,
+            headers: HeaderMap::new(),
+            redirects: Vec::new(),
+            body: body.into(),
+            statistics: TransferStatistics::default(),
+        }
+    }
+
+    /// Append a value, preserving repeated and non-UTF-8 response headers.
+    pub fn header(mut self, name: impl AsRef<str>, value: impl AsRef<[u8]>) -> Result<Self> {
+        let name = HeaderName::from_bytes(name.as_ref().as_bytes())
+            .map_err(|_| Error::Configuration("invalid response header name".into()))?;
+        let value = HeaderValue::from_bytes(value.as_ref())
+            .map_err(|_| Error::Configuration("invalid response header value".into()))?;
+        self.headers.append(name, value);
+        Ok(self)
+    }
+
     pub fn content_type(&self) -> &str {
         self.headers
             .get("content-type")
-            .map(String::as_str)
+            .and_then(|value| value.to_str().ok())
             .unwrap_or("")
     }
 
     pub fn text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
+    }
+
+    pub fn dom(&self) -> scraper::Html {
+        scraper::Html::parse_document(&self.text())
+    }
+
+    pub fn is_successful(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    pub fn is_redirect(&self) -> bool {
+        (300..400).contains(&self.status)
+    }
+
+    pub fn is_client_error(&self) -> bool {
+        (400..500).contains(&self.status)
+    }
+
+    pub fn is_server_error(&self) -> bool {
+        (500..600).contains(&self.status)
+    }
+
+    pub fn was_redirected(&self) -> bool {
+        !self.redirects.is_empty()
     }
 }
 
@@ -53,6 +194,25 @@ impl FetchResponse {
 #[async_trait]
 pub trait Fetcher: Send + Sync {
     async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse>;
+}
+
+/// Wrap a complete fetch, including its guarded redirects and body download.
+/// Call `next.fetch(request).await` to continue, or return a cached response.
+#[async_trait]
+pub trait FetchMiddleware: Send + Sync {
+    async fn handle(&self, request: FetchRequest, next: &dyn Fetcher) -> Result<FetchResponse>;
+}
+
+struct MiddlewareFetcher {
+    middleware: Arc<dyn FetchMiddleware>,
+    next: Arc<dyn Fetcher>,
+}
+
+#[async_trait]
+impl Fetcher for MiddlewareFetcher {
+    async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse> {
+        self.middleware.handle(request, self.next.as_ref()).await
+    }
 }
 
 /// Optional renderer. It owns its browser/service lifecycle and network policy.
@@ -66,10 +226,21 @@ pub trait Renderer: Send + Sync {
 /// Rust HTTP transport with streaming decompression limits and guarded redirects.
 /// Private networks are refused unless explicitly enabled. Environment proxies
 /// are disabled; an explicit proxy delegates DNS/network enforcement to its owner.
+/// Statistics count the final decoded body, not compressed wire bytes or headers.
+/// Total elapsed time includes all hops and the final body; redirect elapsed time
+/// ends when the last redirect's headers have been received and validated.
+/// DNS, TCP, TLS and exact wire-level first-byte timings are unavailable in reqwest.
+#[derive(Clone)]
 pub struct HttpFetcher {
+    inner: Arc<dyn Fetcher>,
+}
+
+struct HttpTransport {
     client: Client,
     max_redirects: usize,
     allow_private: bool,
+    authorization: Option<HeaderValue>,
+    query_defaults: Vec<(String, String)>,
 }
 
 impl HttpFetcher {
@@ -83,6 +254,11 @@ pub struct HttpFetcherBuilder {
     max_redirects: usize,
     proxy: Option<String>,
     accept_invalid_certificates: bool,
+    connect_timeout: Duration,
+    basic_auth: Option<(String, String)>,
+    cookie_jar: Arc<Jar>,
+    query_defaults: Vec<(String, String)>,
+    middlewares: Vec<Arc<dyn FetchMiddleware>>,
 }
 
 impl Default for HttpFetcherBuilder {
@@ -92,6 +268,11 @@ impl Default for HttpFetcherBuilder {
             max_redirects: 10,
             proxy: None,
             accept_invalid_certificates: false,
+            connect_timeout: Duration::from_secs(10),
+            basic_auth: None,
+            cookie_jar: Arc::new(Jar::default()),
+            query_defaults: Vec::new(),
+            middlewares: Vec::new(),
         }
     }
 }
@@ -114,11 +295,55 @@ impl HttpFetcherBuilder {
         self
     }
 
+    pub fn connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    /// Applied only to the original origin. Explicit request authorization wins.
+    pub fn basic_auth(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
+        self.basic_auth = Some((username.into(), password.into()));
+        self
+    }
+
+    /// Share cookies with other fetchers or pre-seed using `Jar::add_cookie_str`.
+    pub fn cookie_jar(mut self, jar: Arc<Jar>) -> Self {
+        self.cookie_jar = jar;
+        self
+    }
+
+    /// Add a Set-Cookie string scoped to a URL, using reqwest's cookie rules.
+    pub fn cookie(self, url: &Url, cookie: &str) -> Self {
+        self.cookie_jar.add_cookie_str(cookie, url);
+        self
+    }
+
+    /// Defaults apply to the initial URL only; existing URL keys always win.
+    pub fn query_parameters<K, V>(mut self, parameters: impl IntoIterator<Item = (K, V)>) -> Self
+    where
+        K: Into<String>,
+        V: Into<String>,
+    {
+        for (key, value) in parameters {
+            let key = key.into();
+            self.query_defaults.retain(|(existing, _)| existing != &key);
+            self.query_defaults.push((key, value.into()));
+        }
+        self
+    }
+
+    /// Middleware runs in registration order, with responses unwinding in reverse.
+    /// Unlike a raw client hook, this cannot accidentally bypass redirect guards.
+    pub fn middleware(mut self, middleware: impl FetchMiddleware + 'static) -> Self {
+        self.middlewares.push(Arc::new(middleware));
+        self
+    }
+
     pub fn build(self) -> Result<HttpFetcher> {
         let mut client = Client::builder()
             .redirect(Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .cookie_store(true)
+            .connect_timeout(self.connect_timeout)
+            .cookie_provider(self.cookie_jar)
             .no_proxy()
             .danger_accept_invalid_certs(self.accept_invalid_certificates)
             .dns_resolver(Arc::new(GuardedResolver {
@@ -130,27 +355,63 @@ impl HttpFetcherBuilder {
             }
             client = client.proxy(reqwest::Proxy::all(proxy).map_err(request_error)?);
         }
-        Ok(HttpFetcher {
+        let authorization = self.basic_auth.map(|(username, password)| {
+            let encoded =
+                base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+            let mut value = HeaderValue::from_str(&format!("Basic {encoded}"))
+                .expect("base64 is a valid header value");
+            value.set_sensitive(true);
+            value
+        });
+        let mut inner: Arc<dyn Fetcher> = Arc::new(HttpTransport {
             client: client.build().map_err(request_error)?,
             max_redirects: self.max_redirects,
             allow_private: self.allow_private,
-        })
+            authorization,
+            query_defaults: self.query_defaults,
+        });
+        for middleware in self.middlewares.into_iter().rev() {
+            inner = Arc::new(MiddlewareFetcher {
+                middleware,
+                next: inner,
+            });
+        }
+        Ok(HttpFetcher { inner })
     }
 }
 
 fn request_error(error: reqwest::Error) -> Error {
+    let timeout = error.is_timeout();
+    let connect = error.is_connect();
+    let mut source: &(dyn std::error::Error + 'static) = &error;
+    loop {
+        if source.is::<RefusedNetwork>() {
+            return Error::Policy("target resolves to a refused network".into());
+        }
+        match source.source() {
+            Some(next) => source = next,
+            None => break,
+        }
+    }
     // reqwest errors may include query credentials. Keep URLs out of diagnostics.
-    Error::Request(error.without_url().to_string())
+    let message = error.without_url().to_string();
+    if timeout {
+        Error::Timeout(message)
+    } else if connect {
+        Error::Connection(message)
+    } else {
+        Error::Request(message)
+    }
 }
 
 fn validate_url(url: &Url) -> Result<()> {
     if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
-        return Err(Error::Request(
+        return Err(Error::Policy(
             "only absolute HTTP(S) URLs are supported".into(),
         ));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(Error::Request(
+        return Err(Error::Policy(
             "URL credentials are not supported; use request headers".into(),
         ));
     }
@@ -160,12 +421,33 @@ fn validate_url(url: &Url) -> Result<()> {
 #[async_trait]
 impl Fetcher for HttpFetcher {
     async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse> {
+        self.inner.fetch(request).await
+    }
+}
+
+#[async_trait]
+impl Fetcher for HttpTransport {
+    async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse> {
         // A single deadline includes all redirect hops and reading the body.
         tokio::time::timeout(request.timeout, async {
+            let started = Instant::now();
+            let mut redirect_ms = 0;
             let mut url = request.url.clone();
+            let explicit_keys: HashSet<String> =
+                url.query_pairs().map(|(key, _)| key.into_owned()).collect();
+            for (key, value) in &self.query_defaults {
+                if !explicit_keys.contains(key) {
+                    url.query_pairs_mut().append_pair(key, value);
+                }
+            }
             let origin = request.url.origin();
             let mut redirects = Vec::new();
             let mut headers = request.headers.clone();
+            if let Some(authorization) = &self.authorization {
+                headers
+                    .entry(AUTHORIZATION)
+                    .or_insert(authorization.clone());
+            }
             loop {
                 validate_url(&url)?;
                 // IP literals bypass reqwest's resolver, so check them here too.
@@ -178,7 +460,7 @@ impl Fetcher for HttpFetcher {
                     if let Some(ip) = ip
                         && forbidden_literal(ip, self.allow_private)
                     {
-                        return Err(Error::Request("target IP address is not allowed".into()));
+                        return Err(Error::Policy("target IP address is not allowed".into()));
                     }
                 }
                 let response = self
@@ -192,7 +474,7 @@ impl Fetcher for HttpFetcher {
                     && let Some(location) = response.headers().get(LOCATION)
                 {
                     if redirects.len() >= self.max_redirects {
-                        return Err(Error::Request("redirect limit reached".into()));
+                        return Err(Error::Policy("redirect limit reached".into()));
                     }
                     let next = url
                         .join(
@@ -202,7 +484,7 @@ impl Fetcher for HttpFetcher {
                         )
                         .map_err(|e| Error::Request(e.to_string()))?;
                     if !request.redirect_policy.should_crawl(&next) {
-                        return Err(Error::Request("redirect refused by crawl policy".into()));
+                        return Err(Error::Policy("redirect refused by crawl policy".into()));
                     }
                     if next.origin() != origin {
                         headers.remove(reqwest::header::AUTHORIZATION);
@@ -211,38 +493,62 @@ impl Fetcher for HttpFetcher {
                     }
                     redirects.push(next.clone());
                     url = next;
+                    redirect_ms = elapsed_ms(started);
                     continue;
                 }
                 let status = response.status().as_u16();
-                let headers = response
-                    .headers()
-                    .iter()
-                    .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
-                    .collect();
+                let headers = response.headers().clone();
+                let remote_addr = response.remote_addr();
                 let mut stream = response.bytes_stream();
                 let mut body = Vec::new();
-                while let Some(chunk) = stream.next().await {
+                let mut downloaded_bytes: usize = 0;
+                while request.body_policy != ResponseBodyPolicy::Prefix
+                    || body.len() < request.max_bytes
+                {
+                    let Some(chunk) = stream.next().await else {
+                        break;
+                    };
                     let chunk = chunk.map_err(request_error)?;
-                    if chunk.len() > request.max_bytes.saturating_sub(body.len()) {
+                    downloaded_bytes = downloaded_bytes.saturating_add(chunk.len());
+                    let remaining = request.max_bytes.saturating_sub(body.len());
+                    if chunk.len() > remaining && request.body_policy == ResponseBodyPolicy::Reject
+                    {
                         return Err(Error::ResponseTooLarge(request.max_bytes));
                     }
-                    body.extend_from_slice(&chunk);
+                    body.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
                 }
                 return Ok(FetchResponse {
                     final_url: url,
                     status,
                     headers,
                     redirects,
+                    statistics: TransferStatistics {
+                        // reqwest exposes neither wire-level first-byte arrival nor
+                        // per-request connection phases (connections can be pooled).
+                        dns_ms: None,
+                        connect_ms: None,
+                        tls_ms: None,
+                        ttfb_ms: None,
+                        total_ms: elapsed_ms(started),
+                        redirect_ms,
+                        remote_addr,
+                        downloaded_bytes,
+                        uploaded_bytes: 0,
+                    },
                     body: body.into(),
                 });
             }
         })
         .await
-        .map_err(|_| Error::Request("request deadline exceeded".into()))?
+        .map_err(|_| Error::Timeout("request deadline exceeded".into()))?
     }
 }
 
-fn forbidden_literal(ip: IpAddr, allow_private: bool) -> bool {
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+pub(crate) fn forbidden_literal(ip: IpAddr, allow_private: bool) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, c, _] = ip.octets();
@@ -283,22 +589,21 @@ struct GuardedResolver {
     allow_private: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("target resolves to a refused network")]
+struct RefusedNetwork;
+
 impl reqwest::dns::Resolve for GuardedResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let allow_private = self.allow_private;
         Box::pin(async move {
             let addresses: Vec<SocketAddr> =
                 tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if addresses.is_empty()
-                || addresses
-                    .iter()
-                    .any(|addr| forbidden_literal(addr.ip(), allow_private))
+            if addresses
+                .iter()
+                .any(|addr| forbidden_literal(addr.ip(), allow_private))
             {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "target resolves to a refused network",
-                )
-                .into());
+                return Err(RefusedNetwork.into());
             }
             Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
         })

@@ -1,6 +1,6 @@
 //! HTML discovery is independent of the content selected for Markdown output.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
 use scraper::{ElementRef, Html, Selector};
@@ -9,10 +9,14 @@ use url::Url;
 
 use crate::{Error, Result};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+mod streaming;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceType {
+    #[default]
     Link,
+    Sitemap,
     Image,
     Script,
     Stylesheet,
@@ -26,13 +30,36 @@ pub struct ExtractedLink {
     pub resource_type: ResourceType,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MalformedLink {
+    pub url: String,
+    pub error: String,
+    #[serde(default)]
+    pub resource_type: ResourceType,
+    #[serde(default)]
+    pub link_text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageMetadata {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub language: Option<String>,
+    pub canonical: Option<Url>,
+    pub open_graph: BTreeMap<String, Vec<String>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Document {
     pub title: Option<String>,
     pub description: Option<String>,
+    pub metadata: PageMetadata,
     pub markdown: Option<String>,
     pub links: Vec<ExtractedLink>,
+    pub malformed_links: Vec<MalformedLink>,
+    pub is_sitemap: bool,
     pub may_index: bool,
     pub may_follow: bool,
 }
@@ -42,8 +69,11 @@ impl Default for Document {
         Self {
             title: None,
             description: None,
+            metadata: PageMetadata::default(),
             markdown: None,
             links: Vec::new(),
+            malformed_links: Vec::new(),
+            is_sitemap: false,
             may_index: true,
             may_follow: true,
         }
@@ -62,6 +92,7 @@ pub struct HtmlExtractor {
     only_main_content: bool,
     follow_nofollow: bool,
     resources: HashSet<ResourceType>,
+    additional_html_mime_types: HashSet<String>,
     includes: Vec<Selector>,
     excludes: Vec<Selector>,
 }
@@ -88,6 +119,24 @@ impl HtmlExtractor {
         self
     }
 
+    /// Parse an additional media type as HTML, for servers that mislabel pages.
+    /// This controls extraction, not whether the response emits a page event.
+    pub fn also_parse_mime_type(mut self, mime: &str) -> Self {
+        self.additional_html_mime_types
+            .insert(mime.trim().to_ascii_lowercase());
+        self
+    }
+
+    pub fn extract_all(mut self) -> Self {
+        self.resources.extend([
+            ResourceType::Image,
+            ResourceType::Script,
+            ResourceType::Stylesheet,
+            ResourceType::OpenGraphImage,
+        ]);
+        self
+    }
+
     pub fn include_selector(mut self, selector: &str) -> Result<Self> {
         self.includes.push(parse_selector(selector)?);
         Ok(self)
@@ -99,23 +148,74 @@ impl HtmlExtractor {
     }
 
     fn extract_html(&self, body: &str, base_url: &Url) -> Result<Document> {
+        if !self.markdown {
+            if let Some(elements) = streaming::parse(body)? {
+                return Ok(self.extract_elements(elements.iter().map(Element::Stream), base_url));
+            }
+            tracing::debug!("using DOM extraction for HTML tree repair");
+        }
         let html = Html::parse_document(body);
-        let mut document = Document::default();
-        let base = html
-            .select(&selector("base[href]"))
-            .next()
-            .and_then(|element| base_url.join(element.attr("href")?.trim()).ok())
-            .unwrap_or_else(|| base_url.clone());
+        let mut document = self.extract_elements(
+            html.tree
+                .nodes()
+                .filter_map(ElementRef::wrap)
+                .map(Element::Dom),
+            base_url,
+        );
+        if self.markdown {
+            document.markdown = Some(self.to_markdown(html)?);
+        }
+        Ok(document)
+    }
 
-        document.title = html
-            .select(&selector("title"))
-            .next()
-            .and_then(|element| bounded_text(element.text(), 1024));
-        for meta in html.select(&selector("meta")) {
+    fn extract_elements<'a>(
+        &self,
+        elements: impl Iterator<Item = Element<'a>> + Clone,
+        base_url: &Url,
+    ) -> Document {
+        let mut document = Document::default();
+        let mut base_href = None;
+        let mut canonical_href = None;
+        let mut title_seen = false;
+        for element in elements.clone() {
+            match element.name() {
+                "base" if base_href.is_none() => base_href = element.attr("href"),
+                "html" => {
+                    document.metadata.language = element
+                        .attr("lang")
+                        .and_then(|language| bounded_text([language], 128));
+                }
+                "link" if canonical_href.is_none() && has_rel(element, "canonical") => {
+                    canonical_href = element.attr("href");
+                }
+                "title" if !title_seen => {
+                    title_seen = true;
+                    document.title = element.text(1024);
+                }
+                "meta" => {}
+                _ => continue,
+            }
+            if element.name() != "meta" {
+                continue;
+            }
+            let meta = element;
             let name = meta.attr("name").unwrap_or_default();
             let value = meta.attr("content").unwrap_or_default();
             if name.eq_ignore_ascii_case("description") && document.description.is_none() {
                 document.description = bounded_text(std::iter::once(value), 4096);
+            }
+            if let Some(property) = meta.attr("property").or_else(|| meta.attr("name")) {
+                let property = property.to_ascii_lowercase();
+                if property.starts_with("og:")
+                    && let Some(value) = bounded_text([value], 4096)
+                {
+                    document
+                        .metadata
+                        .open_graph
+                        .entry(property)
+                        .or_default()
+                        .push(value);
+                }
             }
             if name.eq_ignore_ascii_case("robots") {
                 for token in value.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
@@ -130,30 +230,51 @@ impl HtmlExtractor {
             }
         }
 
+        let base = base_href
+            .and_then(|href| resolve_http_url(base_url, href).ok().flatten())
+            .unwrap_or_else(|| base_url.clone());
+        document.metadata.canonical =
+            canonical_href.and_then(|href| resolve_http_url(&base, href).ok().flatten());
+
         let mut seen = HashSet::new();
-        for element in html.select(&selector(
-            "a[href], area[href], link[href], img, script[src], meta",
-        )) {
-            if !self.follow_nofollow && has_rel(element, "nofollow") {
-                continue;
-            }
+        for element in elements {
             let mut add = |value: &str, resource_type, link_text| {
                 if resource_type != ResourceType::Link && !self.resources.contains(&resource_type) {
                     return;
                 }
+                if resource_type == ResourceType::Link
+                    && !self.follow_nofollow
+                    && has_rel(element, "nofollow")
+                {
+                    return;
+                }
+                let resolved = resolve_http_url(&base, value);
+                if resource_type == ResourceType::Link
+                    && match &resolved {
+                        Ok(Some(url)) => url.path().contains("/tel:"),
+                        // Preserve phone-path filtering for references repaired by Url::join.
+                        Err(_) => base
+                            .join(value)
+                            .is_ok_and(|url| url.path().contains("/tel:")),
+                        Ok(None) => false,
+                    }
+                {
+                    return;
+                }
                 add_link(
                     &mut document.links,
+                    &mut document.malformed_links,
                     &mut seen,
-                    &base,
+                    resolved,
                     value,
                     resource_type,
                     link_text,
                 );
             };
-            match element.value().name() {
+            match element.name() {
                 "a" | "area" => {
                     if let Some(href) = element.attr("href") {
-                        let text = bounded_text(element.text(), 512).or_else(|| {
+                        let text = element.text(512).or_else(|| {
                             element.attr("alt").and_then(|alt| bounded_text([alt], 512))
                         });
                         add(href, ResourceType::Link, text);
@@ -163,15 +284,22 @@ impl HtmlExtractor {
                     let href = element.attr("href").unwrap_or_default();
                     if has_rel(element, "next")
                         || has_rel(element, "prev")
+                        || element.attr("hreflang").is_some()
                         || (has_rel(element, "alternate")
-                            && (element.attr("hreflang").is_some()
-                                || element
-                                    .attr("type")
-                                    .is_some_and(|v| v.eq_ignore_ascii_case("text/html"))))
+                            && element
+                                .attr("type")
+                                .is_some_and(|v| v.eq_ignore_ascii_case("text/html")))
                     {
                         add(href, ResourceType::Link, None);
                     }
-                    if has_rel(element, "stylesheet") {
+                    if has_rel(element, "stylesheet")
+                        || element
+                            .attr("as")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("style"))
+                        || element
+                            .attr("type")
+                            .is_some_and(|v| v.eq_ignore_ascii_case("text/css"))
+                    {
                         add(href, ResourceType::Stylesheet, None);
                     }
                     if has_rel(element, "modulepreload") {
@@ -215,10 +343,12 @@ impl HtmlExtractor {
                 _ => {}
             }
         }
-        if self.markdown {
-            document.markdown = Some(self.to_markdown(html)?);
-        }
-        Ok(document)
+        document.metadata.title.clone_from(&document.title);
+        document
+            .metadata
+            .description
+            .clone_from(&document.description);
+        document
     }
 
     fn to_markdown(&self, mut html: Html) -> Result<String> {
@@ -281,8 +411,11 @@ impl Extractor for HtmlExtractor {
             .unwrap_or_default()
             .trim()
             .to_ascii_lowercase();
+        if self.additional_html_mime_types.contains(&mime) {
+            return self.extract_html(body, base_url);
+        }
         match mime.as_str() {
-            "text/html" | "application/xhtml+xml" => self.extract_html(body, base_url),
+            "" | "text/html" | "application/xhtml+xml" => self.extract_html(body, base_url),
             "application/xml" | "text/xml" => extract_sitemap(body, base_url),
             mime if mime.ends_with("+xml") => extract_sitemap(body, base_url),
             _ => Ok(Document::default()),
@@ -299,7 +432,40 @@ fn selector(value: &str) -> Selector {
     Selector::parse(value).expect("built-in CSS selector must be valid")
 }
 
-fn has_rel(element: ElementRef<'_>, value: &str) -> bool {
+#[derive(Clone, Copy)]
+enum Element<'a> {
+    Dom(ElementRef<'a>),
+    Stream(&'a streaming::Element<'a>),
+}
+
+impl<'a> Element<'a> {
+    fn name(self) -> &'a str {
+        match self {
+            Self::Dom(element) => element.value().name(),
+            Self::Stream(element) => &element.name,
+        }
+    }
+
+    fn attr(self, name: &str) -> Option<&'a str> {
+        match self {
+            Self::Dom(element) => element.attr(name),
+            Self::Stream(element) => element
+                .attributes
+                .iter()
+                .find(|(key, _)| key.as_ref() == name)
+                .map(|(_, value)| value.as_ref()),
+        }
+    }
+
+    fn text(self, limit: usize) -> Option<String> {
+        match self {
+            Self::Dom(element) => bounded_text(element.text(), limit),
+            Self::Stream(element) => bounded_text([element.text.as_str()], limit),
+        }
+    }
+}
+
+fn has_rel(element: Element<'_>, value: &str) -> bool {
     element.attr("rel").is_some_and(|rel| {
         rel.split_ascii_whitespace()
             .any(|token| token.eq_ignore_ascii_case(value))
@@ -338,22 +504,31 @@ fn bounded_text<'a>(parts: impl IntoIterator<Item = &'a str>, limit: usize) -> O
 
 fn add_link(
     links: &mut Vec<ExtractedLink>,
+    malformed: &mut Vec<MalformedLink>,
     seen: &mut HashSet<(Url, ResourceType)>,
-    base: &Url,
+    resolved: std::result::Result<Option<Url>, String>,
     value: &str,
     resource_type: ResourceType,
     link_text: Option<String>,
 ) {
-    let value = value.trim();
-    if value.is_empty() {
-        return;
-    }
-    let Ok(mut url) = base.join(value) else {
-        return;
+    let mut url = match resolved {
+        Ok(Some(url)) => url,
+        Ok(None) => return,
+        Err(error) => {
+            if !malformed
+                .iter()
+                .any(|link| link.url == value && link.resource_type == resource_type)
+            {
+                malformed.push(MalformedLink {
+                    url: value.to_owned(),
+                    error,
+                    resource_type,
+                    link_text,
+                });
+            }
+            return;
+        }
     };
-    if !matches!(url.scheme(), "http" | "https") {
-        return;
-    }
     url.set_fragment(None);
     if seen.insert((url.clone(), resource_type)) {
         links.push(ExtractedLink {
@@ -362,6 +537,35 @@ fn add_link(
             resource_type,
         });
     }
+}
+
+fn resolve_http_url(base: &Url, value: &str) -> std::result::Result<Option<Url>, String> {
+    if value.bytes().any(|c| c.is_ascii_control()) {
+        return Err("URL contains control characters".into());
+    }
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if let Some(authority) = value.strip_prefix("//")
+        && (authority.is_empty() || authority.starts_with(['/', '\\', '?', '#']))
+    {
+        return Err("HTTP URL must contain a non-empty authority after //".into());
+    }
+    if let Some((scheme, authority)) = value.split_once(':')
+        && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        && (!authority.starts_with("//")
+            || authority[2..].starts_with(['/', '\\', '?', '#'])
+            || authority.len() == 2)
+    {
+        // WHATWG parsing repairs these references; PHP reports them as malformed.
+        return Err("HTTP URL must contain a non-empty authority after //".into());
+    }
+    if value.contains('\\') {
+        return Err("URL contains a backslash".into());
+    }
+    let url = base.join(value).map_err(|error| error.to_string())?;
+    Ok(matches!(url.scheme(), "http" | "https").then_some(url))
 }
 
 fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
@@ -394,6 +598,9 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
                 if stack.is_empty() && !matches!(name.as_slice(), b"urlset" | b"sitemapindex") {
                     return Ok(document);
                 }
+                if stack.is_empty() {
+                    document.is_sitemap = true;
+                }
                 if name == b"loc"
                     && stack.len() == 2
                     && ((stack[0] == b"urlset" && stack[1] == b"url")
@@ -403,9 +610,14 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
                 }
                 stack.push(name);
             }
+            Event::Empty(element) if stack.is_empty() => {
+                document.is_sitemap = sitemap_namespace
+                    && matches!(element.local_name().as_ref(), b"urlset" | b"sitemapindex");
+                return Ok(document);
+            }
             Event::Text(text) if stack.len() == 3 && location.is_some() => {
                 let text = text
-                    .xml_content()
+                    .xml11_content()
                     .map_err(|e| Error::Extraction(e.to_string()))?;
                 location.as_mut().unwrap().push_str(&text);
             }
@@ -430,10 +642,15 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
                 {
                     add_link(
                         &mut document.links,
+                        &mut document.malformed_links,
                         &mut seen,
-                        base_url,
-                        &value,
-                        ResourceType::Link,
+                        resolve_http_url(base_url, value.trim()),
+                        value.trim(),
+                        if stack[0] == b"sitemapindex" {
+                            ResourceType::Sitemap
+                        } else {
+                            ResourceType::Link
+                        },
                         None,
                     );
                 }

@@ -1,7 +1,8 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, VecDeque, hash_map::Entry},
     path::Path,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -14,6 +15,7 @@ pub enum Outcome {
     Succeeded,
     Failed,
     Skipped,
+    Mapped,
 }
 
 impl Outcome {
@@ -22,6 +24,7 @@ impl Outcome {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
+            Self::Mapped => "mapped",
         }
     }
 }
@@ -34,6 +37,13 @@ pub struct StoreCounts {
     pub succeeded: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub mapped: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct StoreBudget {
+    pub attempted: usize,
+    pub elapsed_ms: u64,
 }
 
 /// One store represents one crawl. Only one scheduler may use it at a time.
@@ -51,6 +61,10 @@ pub trait CrawlStore: Send + Sync {
     ) -> Result<()>;
     async fn recover(&self) -> Result<()>;
     async fn counts(&self) -> Result<StoreCounts>;
+    async fn budget(&self) -> Result<StoreBudget>;
+    /// Record one URL job before its first fetch, not once per retry.
+    async fn record_attempt(&self) -> Result<()>;
+    async fn add_elapsed(&self, elapsed: Duration) -> Result<()>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -63,9 +77,10 @@ enum UrlState {
 #[derive(Default)]
 struct MemoryState {
     seed: Option<String>,
-    urls: HashMap<String, (CrawlUrl, UrlState)>,
+    urls: HashMap<String, (Option<Box<CrawlUrl>>, UrlState)>,
     pending: VecDeque<String>,
     counts: StoreCounts,
+    budget: StoreBudget,
 }
 
 /// Convenient for small crawls. Retains the visited set in memory.
@@ -76,9 +91,9 @@ impl MemoryState {
     fn enqueue(&mut self, urls: Vec<CrawlUrl>) {
         for url in urls {
             let key = url_key(&url.url);
-            if !self.urls.contains_key(&key) {
-                self.pending.push_back(key.clone());
-                self.urls.insert(key, (url, UrlState::Queued));
+            if let Entry::Vacant(entry) = self.urls.entry(key) {
+                self.pending.push_back(entry.key().clone());
+                entry.insert((Some(Box::new(url)), UrlState::Queued));
                 self.counts.discovered += 1;
                 self.counts.queued += 1;
             }
@@ -116,7 +131,10 @@ impl CrawlStore for MemoryStore {
             .get_mut(&key)
             .ok_or_else(|| Error::Storage("pending URL is missing".into()))?;
         *status = UrlState::InFlight;
-        let url = url.clone();
+        let url = url
+            .as_deref()
+            .cloned()
+            .ok_or_else(|| Error::Storage("queued URL payload is missing".into()))?;
         state.counts.queued -= 1;
         state.counts.in_flight += 1;
         Ok(Some(url))
@@ -130,12 +148,13 @@ impl CrawlStore for MemoryStore {
         let mut state = self.0.lock().map_err(storage_error)?;
         let entry = state
             .urls
-            .get_mut(&url_key(&url.url))
+            .get_mut(&url.url[..url::Position::AfterQuery])
             .ok_or_else(|| Error::Storage("completed URL is missing".into()))?;
         if entry.1 != UrlState::InFlight {
             return Err(Error::Storage("completed URL was not in flight".into()));
         }
         entry.1 = UrlState::Completed;
+        entry.0 = None;
         state.counts.in_flight -= 1;
         add_count(&mut state.counts, outcome.state(), 1);
         state.enqueue(discovered);
@@ -157,6 +176,18 @@ impl CrawlStore for MemoryStore {
     }
     async fn counts(&self) -> Result<StoreCounts> {
         Ok(self.0.lock().map_err(storage_error)?.counts.clone())
+    }
+    async fn budget(&self) -> Result<StoreBudget> {
+        Ok(self.0.lock().map_err(storage_error)?.budget.clone())
+    }
+    async fn record_attempt(&self) -> Result<()> {
+        self.0.lock().map_err(storage_error)?.budget.attempted += 1;
+        Ok(())
+    }
+    async fn add_elapsed(&self, elapsed: Duration) -> Result<()> {
+        let mut state = self.0.lock().map_err(storage_error)?;
+        state.budget.elapsed_ms = state.budget.elapsed_ms.saturating_add(duration_ms(elapsed));
+        Ok(())
     }
 }
 
@@ -327,11 +358,12 @@ impl CrawlStore for SqliteStore {
                 .map_err(storage_error)?;
             let rows = statement
                 .query_map([], |row| {
-                    Ok((row.get::<_, String>(0)?, row.get::<_, usize>(1)?))
+                    Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
                 })
                 .map_err(storage_error)?;
             for row in rows {
                 let (state, n) = row.map_err(storage_error)?;
+                let n = usize::try_from(n).map_err(storage_error)?;
                 counts.discovered += n;
                 add_count(&mut counts, &state, n);
             }
@@ -339,6 +371,48 @@ impl CrawlStore for SqliteStore {
         })
         .await
     }
+    async fn budget(&self) -> Result<StoreBudget> {
+        self.call(|connection| {
+            let read = |key| -> Result<u64> {
+                let value: Option<String> = connection
+                    .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                        row.get(0)
+                    })
+                    .optional()
+                    .map_err(storage_error)?;
+                value
+                    .map(|value| value.parse().map_err(storage_error))
+                    .transpose()
+                    .map(|value| value.unwrap_or(0))
+            };
+            Ok(StoreBudget {
+                attempted: usize::try_from(read("attempted")?).map_err(storage_error)?,
+                elapsed_ms: read("elapsed_ms")?,
+            })
+        })
+        .await
+    }
+    async fn record_attempt(&self) -> Result<()> {
+        self.call(|connection| {
+            connection.execute(
+                "INSERT INTO metadata (key,value) VALUES ('attempted','1') ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1", []
+            ).map_err(storage_error)?;
+            Ok(())
+        }).await
+    }
+    async fn add_elapsed(&self, elapsed: Duration) -> Result<()> {
+        let elapsed = i64::try_from(duration_ms(elapsed)).map_err(storage_error)?;
+        self.call(move |connection| {
+            connection.execute(
+                "INSERT INTO metadata (key,value) VALUES ('elapsed_ms',?1) ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+?1", [elapsed]
+            ).map_err(storage_error)?;
+            Ok(())
+        }).await
+    }
+}
+
+fn duration_ms(duration: Duration) -> u64 {
+    duration.as_millis().min(u64::MAX as u128) as u64
 }
 
 fn add_count(counts: &mut StoreCounts, state: &str, count: usize) {
@@ -348,6 +422,7 @@ fn add_count(counts: &mut StoreCounts, state: &str, count: usize) {
         "succeeded" => counts.succeeded += count,
         "failed" => counts.failed += count,
         "skipped" => counts.skipped += count,
+        "mapped" => counts.mapped += count,
         _ => {}
     }
 }

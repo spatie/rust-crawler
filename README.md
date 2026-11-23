@@ -2,7 +2,18 @@
 
 A native Rust web crawler with a builder API, a bounded async event stream, and an optional SQLite checkpoint. Inspired by the customizability of [spatie/crawler](https://github.com/spatie/crawler).
 
-The Cargo package is `spatie-crawler`, the Rust import is `spatie_crawler`, and the executable is `rust-crawler`. This is a standalone project, not a PHP binding. It does not include an HTTP API server or a browser runtime.
+The Cargo package is `spatie-crawler`, the Rust import is `spatie_crawler`, and the executable is `rust-crawler`. This is a standalone project, not a PHP binding. No PHP or Node runtime is required. Optional JavaScript rendering controls an installed Chromium through native Rust CDP; Chromium is not bundled. There is no HTTP API server.
+
+## Documentation
+
+Read the [documentation](docs/_index.md), organized like the PHP crawler's guide:
+
+- [Installation & setup](docs/installation-setup.md)
+- [Basic usage](docs/basic-usage/starting-your-first-crawl.md)
+- [Configuring the crawler](docs/configuring-the-crawler/crawl-behavior.md)
+- [Advanced usage](docs/advanced-usage/rendering-javascript.md)
+
+The guide includes Rust examples, testing, checkpoint recovery and the differences from PHP. It describes the current source; it does not assume a crates.io release or a published documentation website.
 
 ## Get started
 
@@ -58,7 +69,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 `crawl()` consumes the configured crawler and starts a scheduler on the current Tokio runtime. `Crawl` has its own async `next()` method and also implements the `Stream` trait re-exported by `futures-util`. No stream extension import is needed for the example above.
 
-Events are `Started`, `Page`, `Failed`, `Skipped`, and `Finished`. Each carries progress. A page contains the original and final URL, status, headers, redirect chain, discovery information, body text, extracted document, attempt count, and stage timings. Request failures are events, not errors returned by `next()`. Check the final event for scheduler or storage failures too.
+Events are `Started`, `Page`, `Failed`, `Skipped`, `Discovered`, `MalformedUrl`, and `Finished`. Each carries progress. A page contains the original and final URL, lossless headers and body bytes, redirect chain, discovery information, extracted document, attempt count, stage timings and transport statistics. HTTP failures retain their response, including status and body. Request failures are events, not errors returned by `next()`. Check the final event for scheduler or storage failures too.
+
+`page.body` is cheaply cloneable `bytes::Bytes`; `page.text()` borrows valid UTF-8 and replaces invalid sequences only when needed. `page.dom()` parses a queryable `scraper::Html` on demand. Retain that DOM if you need multiple queries. JSON bodies are strings for valid UTF-8 and `{"base64":"..."}` otherwise. Header values are arrays, preserving repeated and non-text values.
 
 ## Customize a crawl
 
@@ -84,7 +97,11 @@ fn configured_crawler() -> spatie_crawler::Result<Crawler> {
 }
 ```
 
-Closure argument types are inferred. Request hooks run for page fetch attempts, including retries, but not robots.txt fetches. The renderer receives the request from the successful fetch attempt, including hook mutations. Keep observers short and nonblocking. Use the async event stream for output or slow I/O; observers execute before an event is sent to that stream.
+Closure argument types are inferred. Request hooks run for page fetch attempts, including retries, but not robots.txt fetches. Multiple request and response hooks compose in registration order. Hooks cannot change a request's origin; rewritten paths are checked against robots again. The renderer receives the request from the successful fetch attempt, including hook mutations. Keep observers short and nonblocking. Use the async event stream for output or slow I/O; observers execute before an event is sent to that stream.
+
+`on_will_crawl` observes each URL job before its first fetch, not each retry. `stop_when` inspects progress between completed jobs and stops gracefully with `FinishReason::Stopped`. For asynchronous application handling, implement `CrawlHandler` with `page(&mut Page)` and `failed(&mut CrawlFailure)`, then use `.handler(...)`. A page handler returns `PageAction::Continue`, `Skip(reason)` or `Stop`; a stopped page is still committed and emitted, with remaining work recoverable. Concurrency means other requests may already have started when a stop condition fires.
+
+Configure basic authentication, seeded/shared cookie jars, default query parameters, connection timeouts, proxies and TLS through `HttpFetcher::builder()`. Explicit request authorization and existing URL query keys take precedence over transport defaults. Implement `FetchMiddleware::handle(request, next)` to wrap requests asynchronously, including cache short-circuiting. Middleware enters in registration order and unwinds in reverse. `FakeFetcher` and `FakeResponse` provide exact/wildcard routes, response/error sequences and recorded requests without network access.
 
 Run the complete [customized example](examples/customized.rs), which combines these hooks with Markdown and SQLite:
 
@@ -96,7 +113,9 @@ cargo run --locked --example customized -- https://example.com
 
 The default scope is the seed's exact hostname, not its origin. Scheme and port may differ. Use `include_subdomains(true)`, `match_www(true)`, or `allow_external_links(true)` to widen it. None disables network safeguards.
 
-`include` and `exclude` take regular expressions tested against the full URL string, not globs or CSS selectors. Patterns are not implicitly anchored. Exclusions win over inclusions; a custom `should_crawl` policy must also agree. `always_crawl` overrides host scope, include/exclude patterns, the custom policy, and robots.txt checks for matching URLs. It does not override depth, network, timeout, or body-size limits.
+`include` and `exclude` take regular expressions tested against the full URL string. `include_glob`, `exclude_glob` and `always_crawl_glob` accept glob patterns instead. Patterns are not implicitly anchored beyond the glob's own matching rules. Exclusions win over inclusions; a custom `should_crawl` policy must also agree. `always_crawl` overrides host scope, include/exclude patterns, the custom policy, and robots.txt checks for matching URLs. It does not override depth, network, timeout, or body-size limits.
+
+A missing seed scheme defaults to HTTPS; use `Crawler::builder_with_scheme(seed, "http")` to choose HTTP. `seed_urls(["/one", "/two"])` adds independent roots under the same scope and checkpoint. Combine it with `max_depth(0)` for a batch without following links. To batch unrelated hosts, also opt into `allow_external_links(true)`.
 
 Deduplication removes fragments. Query order and trailing slashes remain significant. The first discovery retains its URL, parent URL, link text, depth, and resource type. Completion order depends on concurrent requests; do not rely on output order or shortest-path depth.
 
@@ -119,9 +138,11 @@ fn markdown_crawler() -> spatie_crawler::Result<Crawler> {
 }
 ```
 
-`HtmlExtractor` extracts HTML title, description, and links. Markdown is opt-in and appears in `page.document.markdown`. Main-content selection uses HTML elements and selectors, not an AI service. Include/exclude selectors affect Markdown only; they do not narrow link discovery. Repeated selectors form unions. Invalid selectors return configuration errors.
+`HtmlExtractor` extracts links and metadata, including title, description, language, canonical URL and repeated Open Graph values. Malformed URL references are reported separately without suppressing the page. Markdown is opt-in and appears in `page.document.markdown`. Main-content selection uses HTML elements and selectors, not an AI service. Include/exclude selectors affect Markdown only; they do not narrow link discovery. Repeated selectors form unions. Invalid selectors return configuration errors.
 
-The default discovers page links, including supported next/previous and alternate links, and resolves relative URLs against the document's base URL. Images, scripts, stylesheets, and Open Graph images are opt-in through `also_extract`. Those discoveries enter the crawl frontier under the same scope and limits; they are not a separate asset-download API. Supported XML sitemap URL sets and sitemap indexes expose their locations as links. Start at a sitemap URL to traverse it; robots.txt `Sitemap` declarations are not automatic seeds.
+The default discovers page links, including supported next/previous and alternate links, and resolves relative URLs against the document's base URL. Images, scripts, stylesheets, and Open Graph images are opt-in through `also_extract` or `extract_all`. Those discoveries enter the crawl frontier under the same scope and limits; they are not a separate asset-download API. Supported XML sitemap URL sets expose page locations; sitemap indexes expose `ResourceType::Sitemap` children. Sitemap nesting does not consume HTML link depth.
+
+Enable `discover_sitemaps(true)` to add robots.txt `Sitemap` declarations and the conventional `/sitemap.xml`. Missing sitemap probes are skips. Set `map_only(true)` too for lightweight mapping: fetch roots and sitemap documents, but emit `Discovered` for target URLs without downloading those pages. Mapping proves discovery, not reachability or indexability. Without sitemap coverage it cannot discover links buried inside unfetched pages. Use a regular crawl when exhaustive link traversal is required.
 
 Link-level `rel=nofollow` is excluded by default; `follow_nofollow(true)` overrides that extraction choice. With robots enabled, document-level meta robots and `X-Robots-Tag` nofollow prevent discovery scheduling, and noindex produces a `Skipped` event instead of a `Page`. Noindex pages can still contribute links and count in stored skip totals. The body is decoded as lossy UTF-8, not with automatic charset detection. Non-HTML/XML responses have an empty extracted document unless you supply an extractor.
 
@@ -134,13 +155,38 @@ All extension implementations must be `Send + Sync`. Builder methods take owned 
 | `CrawlPolicy` | `crawl_policy(policy)` | Synchronous `should_crawl(&Url) -> bool`. Use `should_crawl(closure)` for inferred closure arguments. Evaluated before enqueueing and again for resumed work. |
 | `Fetcher` | `fetcher(fetcher)` | Async `fetch(FetchRequest) -> Result<FetchResponse>`. Replace transport for caching, authentication, or fixture data. Honor request headers, timeout, maximum bytes, and redirect policy. |
 | `Renderer` | `renderer(renderer)` | Async `render(FetchRequest, FetchResponse) -> Result<FetchResponse>`, after a successful fetch and before extraction. Bring and manage your own browser or service. |
+| `CrawlHandler` | `handler(handler)` | Async mutable page/failure handling before completion. Return a `PageAction` to continue, suppress a page or stop gracefully. |
 | `Extractor` | `extractor(extractor)` | Synchronous `extract(&str, &Url, &str) -> Result<Document>`. Runs on Tokio's blocking pool. Return links and document robots flags as well as content. |
 | `Throttle` | `throttle(throttle)` | Async `wait(&Url)` plus optional synchronous `observe(&Url, Option<u16>, Duration)`. Runs in addition to built-in per-origin pacing. |
-| `CrawlStore` | `store(store)` | Async initialization, enqueue, claim, completion, recovery, and counts. Completing a URL and enqueueing its discoveries must be atomic. One scheduler per store. |
+| `CrawlStore` | `store(store)` | Async initialization, enqueue, claim, completion, recovery, counts and cumulative budgets. Completing a URL and enqueueing its discoveries must be atomic. One scheduler per store. |
 
 Async trait implementations use `#[async_trait::async_trait]`; add `async-trait = "0.1"` when implementing them in another crate. Transport types are re-exported at the crate root, while `store::Outcome` and `store::StoreCounts` describe the store protocol. Errors use `spatie_crawler::Error` and `spatie_crawler::Result`.
 
-There is no bundled JavaScript engine, browser installation, screenshot endpoint, or hosted scraping service. A renderer owns its lifecycle and network safeguards, including subresource requests. The scheduler limits concurrent renderer calls, applies a renderer deadline, and checks the returned body's size. A custom fetcher owns its network enforcement and should bound allocation while streaming; the scheduler enforces an async fetch deadline and checks the returned body size too. A blocking custom implementation cannot be preempted by an async deadline.
+There is no bundled browser installation, screenshot endpoint, or hosted scraping service. A renderer owns its lifecycle and network safeguards, including subresource requests. The scheduler limits concurrent renderer calls, applies a renderer deadline, and checks the returned body's size. A custom fetcher owns its network enforcement and should bound allocation while streaming; the scheduler enforces an async fetch deadline and checks the returned body size too. A blocking custom implementation cannot be preempted by an async deadline.
+
+### JavaScript rendering
+
+```rust,no_run
+use spatie_crawler::{Crawler, NativeBrowserRenderer, RenderMode, RenderOptions};
+
+fn javascript_crawler() -> spatie_crawler::Result<Crawler> {
+    let renderer = NativeBrowserRenderer::trusted_network(2)?
+        .options(RenderOptions {
+            wait_for_selector: Some("main a".into()),
+            ..RenderOptions::default()
+        });
+    Crawler::builder("https://example.com")?
+        .renderer(renderer)
+        .render_mode(RenderMode::Always)
+        .build()
+}
+```
+
+The native renderer reuses one Chromium process with bounded, isolated incognito contexts. Cookies and local storage do not carry across pages. Set `CHROME_PATH` or call `.executable(...)` to select Chromium. The OS sandbox stays enabled by default. Options include selector/expression waits, a post-load delay, initialization scripts and post-wait JavaScript. `RenderMode::Always` renders HTML responses, `Never` bypasses rendering, and `Auto` uses a conservative script/empty-body heuristic or challenge status. Auto is not a guarantee of detecting every JavaScript-dependent page. Registering a renderer defaults to Always unless you explicitly set a mode. Adapters retain the HTTP fetch's status and transfer statistics; rendering does not turn a failed HTTP response into a successful one.
+
+**Native rendering is trusted-network-only.** Chromium subresources, scripts, frames, workers and WebSockets can reach its host network. Main-navigation policy interception is not an SSRF firewall. Captured HTML limits do not bound browser RAM or subresource downloads. Isolate Chromium's network at the OS/container boundary before using untrusted targets. This deliberately does not claim Firecrawl's guarded browser-proxy behavior.
+
+`CloudflareRenderer::new(endpoint, token)` supports Cloudflare's `/content` response and compatible `{content,url}` gateways. Its network safety belongs to that service. Endpoint redirects are refused; credentials are not included in diagnostics.
 
 ## Checkpoints, cancellation, and output
 
@@ -170,7 +216,7 @@ Call `crawl.cancel()` or cancel its token, then **keep draining** the stream to 
 
 To resume, reopen the same checkpoint with the same seed and start a new crawler. In-flight claims return to the queue. Completed, failed, and skipped URLs remain terminal and are not automatically fetched again. Scope and depth policy are reapplied to queued work; URLs rejected on resume become terminal skips. Configuration is not saved in the checkpoint, so pass the desired options again. A different seed is rejected. Use a new checkpoint for a fresh crawl.
 
-The page limit is per execution; stored discovery/success/failure counts are cumulative across resumes. Retry count and elapsed time describe the current execution.
+`max_pages` and `time_limit` apply to this execution. `max_pages_total` and `time_limit_total` apply cumulatively across checkpoint resumes; when both are set, the tighter remaining budget wins. Attempt slots are reserved before concurrent work, preventing page-budget overshoot. Stored discovery/success/failure/attempt counts and `total_elapsed_ms` are cumulative; retry count and `elapsed_ms` describe the current execution. Elapsed time includes initialization and backpressure and is saved on graceful completion. A hard crash can lose elapsed time since the last completion; it does not refund persisted attempts.
 
 **A durable frontier is not durable output.** Stores commit completion and discoveries before emitting page events. A crash can therefore leave a completed URL without an output event, and an interrupted in-flight fetch may run again. Neither events nor observers provide exactly-once delivery, output acknowledgements, or a durable page archive. Persist outputs separately; applications requiring atomic output delivery need their own storage protocol rather than treating JSONL as an acknowledged queue.
 
@@ -180,22 +226,27 @@ The page limit is per execution; stored discovery/success/failure counts are cum
 | --- | --- | --- |
 | `concurrency` | 10 | Maximum concurrent page-processing jobs, including waits and rendering. |
 | `max_pages` | Unlimited | URL jobs in this execution, including failures, MIME and noindex skips, but excluding scope/depth/robots.txt refusals. Retries stay within one URL job. |
+| `max_pages_total` | Unlimited | Persisted URL-attempt budget across executions. |
 | `max_depth` | Unlimited | Seed depth is 0. At the maximum depth, fetch the page but do not schedule its discoveries. |
-| `time_limit` | Unlimited | Deadline for running the queue, not a hard process-exit deadline or output-flush guarantee. |
+| `time_limit` / `time_limit_total` | Unlimited | Execution / cumulative elapsed budget, not a hard process-exit deadline or output-flush guarantee. |
 | `request_timeout` | 30 seconds | Async fetch deadline; built-in HTTP includes redirects and body reads. Rendering gets a separate deadline of this duration. |
 | `max_response_bytes` | 2 MiB | Built-in transport caps decompressed streamed body bytes; rendered output is checked too. |
 | `event_buffer` | 8 | Bounded event queue. Slow consumers apply backpressure to scheduling. |
 | `respect_robots` | `true` | robots.txt and document-level indexing/following directives. |
 | `delay` | 0 | Minimum spacing between page request starts per origin; robots Crawl-delay may increase it. |
 | `retries` | 2 | Extra tries for request errors, HTTP 429, and HTTP 5xx. |
-| `retry_delay` | 500 ms | Multiplied by retry number; numeric Retry-After seconds can increase it. |
+| `retry_delay` | 500 ms | Multiplied by retry number; Retry-After seconds or HTTP dates can increase it. |
 | `max_origins` | 1024 | Maximum distinct scheduled origins tracked for robots/pacing; exceeding it fails the crawl. |
 | `user_agent` | `SpatieCrawler/0.1` | HTTP user agent and robots matching identity. |
 | `allowed_mime_types` | Any | Optional exact MIME allowlist, ignoring case and content-type parameters. Applied after fetching/rendering. |
 
 Concurrency, event buffer, response bytes, origins, and request timeout must be positive. Zero pages or depth is allowed. A zero page limit fetches nothing; depth zero permits only the seed. There is no total-frontier-size limit, and no global memory ceiling. Concurrent response bodies, parsed documents, renderer state, and queued events consume memory beyond the body-size limit. Already-running blocking extraction may outlive cancellation. A blocked consumer or observer can delay completion, including final-event delivery.
 
-The built-in HTTP transport has a 10-hop redirect limit, a 10-second connect timeout within the overall request deadline, cookie storage, and TLS certificate verification. Configure these transport options through `HttpFetcher::builder()` where exposed. robots.txt is fetched separately per scheduled origin; robots requests are not page attempts or page output. Authentication/authorization failures and server/network errors while loading robots deny access; other HTTP 4xx responses do not impose robots rules. Robots rules and pacing apply to scheduled URLs, not intermediate HTTP redirect hops. Request hooks that rewrite URLs must enforce robots and pacing for the rewritten target themselves.
+The built-in HTTP transport has a 10-hop redirect limit, a 10-second connect timeout within the overall request deadline, cookie storage, and TLS certificate verification. Configure these transport options through `HttpFetcher::builder()`. robots.txt is fetched separately per scheduled origin; robots requests are not page attempts or page output. Authentication/authorization failures and server/network errors while loading robots deny access; other HTTP 4xx responses do not impose robots rules. Robots rules and pacing apply to scheduled URLs, not intermediate HTTP redirect hops.
+
+`AdaptiveThrottle::default()` adds latency-aware per-origin pacing, clamped to 50 ms through 5 seconds, with doubling on HTTP 429/5xx. `AdaptiveThrottle::new(min, max)` changes those bounds. Tracked origins are bounded; overflow origins share a conservative pacing lane. It composes with fixed delay and robots Crawl-delay.
+
+Transfer statistics report total and redirect elapsed time, final remote socket, decoded downloaded body bytes, and GET upload-body bytes. DNS/TCP/TLS/exact wire-first-byte fields are `None` with the default reqwest transport, not fabricated zeroes. Download speed is decoded bytes divided by total elapsed time, not curl's wire-speed statistic. Detailed curl phase timings and exact request-wire byte counts are a remaining measurement difference from PHP; a custom fetcher can populate phase fields.
 
 ## Network safety
 
@@ -234,6 +285,15 @@ rust-crawler crawl https://example.com --checkpoint crawl.sqlite --markdown --ou
 # One page, or URL discovery without page bodies.
 rust-crawler scrape https://example.com
 rust-crawler map https://example.com
+rust-crawler map https://example.com --full
+
+# Independent roots without following links; cumulative checkpoint budget.
+rust-crawler crawl https://example.com --seed /docs --seed /about --depth 0 \
+  --checkpoint crawl.sqlite --limit-total 100 --time-limit-total-secs 600
+
+# Chromium rendering requires explicit acceptance of its networking model.
+rust-crawler scrape https://example.com --browser always --trust-browser-network \
+  --wait-for-selector 'main a' --markdown
 
 # Filter URLs, identify the crawler, and bound requests.
 rust-crawler crawl https://example.com --include '/docs' --exclude '/archive' \
@@ -253,9 +313,22 @@ cargo test --locked --doc
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
 ```
 
-Tests use local fixture servers rather than public websites. No external service, browser, or API key is needed to run them. Dependency fetching still needs network access on a cold cache. The minimum supported Rust version is 1.89. CI runs stable Rust on Linux, macOS, and Windows, plus a separate minimum-toolchain job. The toolchain file installs stable Rust with rustfmt and clippy. `.agents/setup` prepares the same tools and fetches locked dependencies in an Amp orb.
+`cargo test --doc` also checks the Rust examples throughout the [user guide](docs/_index.md). Network examples compile without contacting websites; the guide's fake-fetcher crawl also runs its assertions.
 
-No throughput or peak-memory improvement over the PHP crawler is claimed yet. Compare release builds on the same representative sites and concurrency before choosing production defaults. SQLite storage bounds the in-memory frontier, not the entire process; the default memory store retains all discovered URLs. The implementation is Rust; the bundled SQLite dependency compiles SQLite's C implementation.
+Tests use local fixture servers rather than public websites. The default suite needs no external service, browser, or API key. Run `cargo test --locked --test rendering -- --ignored` for the actual Chromium integration test; set `CHROME_PATH` if discovery cannot find it. Only in an already isolated container without sandbox support, set `RUST_CRAWLER_CHROME_NO_SANDBOX=1` for that test. Linux CI runs the Chromium test too. Cloudflare behavior is checked against local mock endpoints, not a live account. Shared discovery fixtures also run against the PHP reference during parity validation. Dependency fetching still needs network access on a cold cache. The minimum supported Rust version is 1.89. CI runs stable Rust on Linux, macOS, and Windows, plus a separate minimum-toolchain job. The toolchain file installs stable Rust with rustfmt and clippy. `.agents/setup` prepares the same tools and fetches locked dependencies in an Amp orb.
+
+### Initial performance measurement
+
+A local Linux fixture with 1,000 HTML pages of about 68 KB each, up to ten links per page and concurrency 10 produced these medians over three alternating measured runs after one warmup each:
+
+| Engine | Wall time | Peak process RSS |
+| --- | --- | --- |
+| Rust release build, memory store | 0.181 s | 14,328 KiB |
+| PHP 8.4.27, Guzzle 7, array queue | 0.955 s | 48,756 KiB |
+
+Both streamed the same 1,000 distinct URL identities and completed without failures. Robots, retries, rendering, Markdown and persistence were disabled in both; the fixture used plain HTTP without compression. RSS includes each crawler's runtime, but excludes the shared fixture server. This is a single synthetic static-site workload, not a production guarantee or a Firecrawl comparison. Network latency, rendering, content extraction, persistence and a much larger frontier need separate measurements.
+
+The benchmark exposed unnecessary timer waits in zero-delay pacing; a virtual-time regression test checks that ready requests add no pacing time. SQLite storage bounds the in-memory frontier, not the entire process; the default memory store still retains discovered URL identities, but drops completed payload/provenance. The implementation is Rust; the bundled SQLite dependency compiles SQLite's C implementation.
 
 ## License
 

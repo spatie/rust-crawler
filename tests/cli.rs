@@ -27,6 +27,13 @@ impl Site {
                 "/child",
                 get(|| async { axum::response::Html("<h1>Child</h1>") }),
             )
+            .route(
+                "/sitemap.xml",
+                get(|| async {
+                    ([ ("content-type", "application/xml") ],
+                     "<urlset xmlns='http://www.sitemaps.org/schemas/sitemap/0.9'><url><loc>/missing</loc></url></urlset>")
+                }),
+            )
             .route("/missing", get(|| async { StatusCode::NOT_FOUND }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -115,7 +122,7 @@ async fn checkpoint_resumes_and_appends_jsonl_with_metrics() {
 }
 
 #[tokio::test]
-async fn scrape_is_single_page_and_map_emits_only_successful_urls() {
+async fn scrape_is_single_page_and_map_discovers_without_fetching_targets() {
     let site = Site::start().await;
     let output = run(vec![
         "scrape".into(),
@@ -144,7 +151,53 @@ async fn scrape_is_single_page_and_map_emits_only_successful_urls() {
         .collect();
     assert_eq!(
         lines,
+        [
+            site.url.clone(),
+            format!("{}child", site.url),
+            format!("{}missing", site.url)
+        ]
+        .into()
+    );
+}
+
+#[tokio::test]
+async fn batch_roots_and_globs_work_and_browser_requires_explicit_trust() {
+    let site = Site::start().await;
+    let output = run(vec![
+        "crawl".into(),
+        site.url.clone(),
+        "--seed=/child".into(),
+        "--seed=/missing".into(),
+        "--depth=0".into(),
+        "--allow-private".into(),
+        "--exclude-glob=**/missing".into(),
+        "--limit-total=2".into(),
+    ])
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    let all = events(&output.stdout);
+    let urls: BTreeSet<_> = all
+        .iter()
+        .filter(|event| event["event"] == "page")
+        .map(|event| event["page"]["url"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        urls,
         [site.url.clone(), format!("{}child", site.url)].into()
+    );
+
+    let output = run(vec![
+        "scrape".into(),
+        site.url.clone(),
+        "--browser=always".into(),
+    ])
+    .await;
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("--trust-browser-network")
     );
 }
 
