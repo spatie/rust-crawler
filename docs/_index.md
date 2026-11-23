@@ -1,5 +1,5 @@
 ---
-title: v0
+title: v1
 slogan: Crawl the web using Rust
 githubUrl: https://github.com/spatie/rust-crawler
 branch: main
