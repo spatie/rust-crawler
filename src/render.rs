@@ -91,6 +91,7 @@ impl NativeBrowserRenderer {
     async fn browser(&self) -> Result<Arc<BrowserProcess>> {
         let mut process = self.process.lock().await;
         if let Some(browser) = process.as_ref() {
+            tracing::debug!("Reusing Chromium process");
             return Ok(browser.clone());
         }
         let directory =
@@ -124,6 +125,7 @@ impl NativeBrowserRenderer {
         if !self.sandbox {
             command.arg("--no-sandbox");
         }
+        tracing::debug!("Launching Chromium process");
         let mut child = command
             .spawn()
             .map_err(|_| rendering("cannot launch Chromium"))?;
@@ -146,6 +148,7 @@ impl NativeBrowserRenderer {
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         };
+        tracing::debug!("Chromium debugging endpoint ready");
         let browser = Arc::new(BrowserProcess {
             endpoint,
             _child: child,
@@ -166,12 +169,14 @@ impl NativeBrowserRenderer {
                 .to_str()
                 .map_err(|_| rendering("browser request headers must be UTF-8"))?;
         }
+        tracing::debug!("Waiting for browser rendering slot");
         let permit = self
             .slots
             .clone()
             .acquire_owned()
             .await
             .map_err(|_| rendering("browser closed"))?;
+        tracing::debug!("Acquired browser rendering slot");
         let browser = self.browser().await?;
         let mut cdp = Cdp::connect(&browser.endpoint, request.redirect_policy.clone()).await?;
         // Context creation is completed in its own task: cancellation cannot lose
@@ -243,17 +248,22 @@ impl NativeBrowserRenderer {
             return Err(rendering("Chromium navigation failed"));
         }
         let loader = navigation["loaderId"].as_str().unwrap_or("");
+        tracing::debug!("Waiting for DOMContentLoaded");
         while !cdp.loaded.contains(loader) {
             cdp.receive().await?;
         }
+        tracing::debug!("DOMContentLoaded received");
         if let Some(selector) = &self.options.wait_for_selector {
+            tracing::debug!("Waiting for render selector");
             let expression = format!("document.querySelector({}) !== null", json!(selector));
             cdp.wait_for(&expression).await?;
         }
         if let Some(expression) = &self.options.wait_for_expression {
+            tracing::debug!("Waiting for render expression");
             cdp.wait_for(expression).await?;
         }
         // Keep pumping CDP during the delay so navigation interception never stalls.
+        tracing::debug!("Waiting for post-load delay");
         let delay = tokio::time::sleep(self.options.wait_after_load);
         tokio::pin!(delay);
         loop {
@@ -262,6 +272,7 @@ impl NativeBrowserRenderer {
         if let Some(script) = &self.options.javascript {
             cdp.evaluate(script).await?;
         }
+        tracing::debug!("Capturing rendered HTML");
         let snapshot = cdp.evaluate(&format!("(() => {{ const html = document.documentElement.outerHTML; return {{url:location.href,html:new TextEncoder().encode(html).length <= {} ? html : null}}; }})()", request.max_bytes)).await?;
         let html = snapshot["html"]
             .as_str()
@@ -372,9 +383,11 @@ impl Cdp {
 
     async fn command(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.send(method, params).await?;
+        tracing::debug!(method, id, "Chromium command sent");
         loop {
             let message = self.receive().await?;
             if message["id"] == id {
+                tracing::debug!(method, id, "Chromium command received");
                 if message.get("error").is_some() {
                     return Err(rendering("Chromium protocol command failed"));
                 }

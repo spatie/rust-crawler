@@ -210,6 +210,10 @@ async fn cloudflare_limits_errors_and_redirect_policy() {
 #[tokio::test]
 #[ignore = "requires installed Chromium; run cargo test --test rendering -- --ignored"]
 async fn native_javascript_wait_headers_isolation_redirects_limits_and_cleanup() {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_test_writer()
+        .init();
     let blocked_hits = Arc::new(AtomicUsize::new(0));
     let blocked_handler = blocked_hits.clone();
     let server = serve(Router::new()

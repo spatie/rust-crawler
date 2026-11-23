@@ -29,9 +29,12 @@ jobs:
       - run: cargo test --locked --all-targets
       - name: Exercise native Chromium rendering
         if: runner.os == 'Linux'
-        run: cargo test --locked --test rendering -- --ignored
+        run: |
+          "$CHROME_PATH" --version
+          cargo test --locked --test rendering -- --ignored
         env:
           CHROME_PATH: /usr/bin/google-chrome
+          RUST_LOG: spatie_crawler::render=debug
           # The hosted runner is already isolated; its kernel may deny Chrome's sandbox.
           RUST_CRAWLER_CHROME_NO_SANDBOX: '1'
       - run: cargo test --locked --doc
