@@ -11,7 +11,7 @@ Add the package and Tokio to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-spatie-crawler = "0.2.0"
+spatie-crawler = "0.2.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -22,7 +22,7 @@ The Cargo package is `spatie-crawler`; Rust imports use `spatie_crawler`. No add
 You can also install the command-line tool:
 
 ```sh
-cargo install spatie-crawler --version 0.2.0 --locked
+cargo install spatie-crawler --version 0.2.1 --locked
 rust-crawler crawl https://example.com --limit 20 --depth 2
 ```
 
