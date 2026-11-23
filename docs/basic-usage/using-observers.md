@@ -8,51 +8,64 @@ You can use closure callbacks to log crawl results or update metrics. Register a
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
 
-fn configured() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .on_will_crawl(|url| println!("Fetching {}", url.url))
         .on_event(|event| match event {
             CrawlEvent::Page { page, progress } => {
-                println!("{}: {} ({} succeeded)", page.url, page.status, progress.succeeded);
+                println!(
+                    "{}: {} ({} succeeded)",
+                    page.url, page.status, progress.succeeded
+                );
             }
-            CrawlEvent::Failed { url, error, .. } => eprintln!("{}: {error}", url.url),
-            CrawlEvent::Finished { reason, .. } => println!("Finished: {reason:?}"),
+            CrawlEvent::Failed { url, error, .. } => {
+                eprintln!("{}: {error}", url.url)
+            }
+            CrawlEvent::Finished { reason, .. } => {
+                println!("Finished: {reason:?}")
+            }
             _ => {}
         })
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-The callback receives a `CrawlEvent` with the page or failure and live crawl statistics. See [crawl responses](handling-crawl-responses.md) and [tracking progress](tracking-progress.md). `on_will_crawl` runs once before a URL's first fetch, not before each retry.
+For successful crawls, the callback receives a `Progress` object with live crawl statistics and a `Page` that provides access to `discovered.found_on`, `discovered.link_text`, `discovered.resource_type`, and other response data. See [tracking progress](tracking-progress.md) for more on `Progress`.
+
+Failed events also include `url.found_on`, `url.link_text`, and `url.resource_type`. Their optional `response` provides transfer timing data for HTTP failures. See [crawl responses](handling-crawl-responses.md). `on_will_crawl` runs once before a URL's first fetch, not before each retry.
 
 ## Using multiple observers
 
-You can add multiple observers. They will all be notified in the order they were added, before the event enters the stream:
-
-Use a `move` closure and `Arc` to share state with your application. Callbacks must be `Send + Sync + 'static`.
+You can add multiple observers. They will all be notified of every crawl event. Chain separate `on_event` calls:
 
 ```rust,no_run
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use spatie_crawler::{CrawlEvent, Crawler};
 
-fn configured() -> spatie_crawler::Result<(Crawler, Arc<AtomicUsize>)> {
-    let pages = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&pages);
-    let crawler = Crawler::builder("https://example.com")?
-        .on_event(move |event| {
-            if matches!(event, CrawlEvent::Page { .. }) {
-                observed.fetch_add(1, Ordering::Relaxed);
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .on_event(|event| {
+            if let CrawlEvent::Page { page, .. } = event {
+                println!("{}: {}", page.url, page.status);
             }
         })
         .on_event(|event| {
-            if let CrawlEvent::Finished { reason, .. } = event {
-                println!("Finished: {reason:?}");
+            if let CrawlEvent::Page { progress, .. } = event {
+                println!("{} pages crawled", progress.succeeded);
             }
         })
-        .build()?;
-    Ok((crawler, pages))
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
+
+They will all be called in the order they were added, before the event enters the stream. Rust uses closures rather than PHP observer subclasses. Use a `move` closure and `Arc` when sharing application state; callbacks must be `Send + Sync + 'static`.
 
 ## Async work
 

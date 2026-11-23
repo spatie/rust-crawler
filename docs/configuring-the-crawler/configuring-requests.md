@@ -3,7 +3,7 @@ title: Configuring requests
 weight: 4
 ---
 
-Use `Crawler::builder()` for headers, the request timeout and retries. Use `HttpFetcher::builder()` for connection settings, cookies, query parameters and middleware, then pass it to `.fetcher(...)`.
+You can configure headers, the request timeout and retries using `Crawler::builder()`. Connection settings, cookies, query parameters and middleware are configured using `HttpFetcher::builder()`, which you pass to the crawler using the `fetcher` method.
 
 <a id="user-agent"></a>
 
@@ -14,14 +14,18 @@ By default, the crawler identifies itself as `SpatieCrawler/0.1`. You can set a 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn identified_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .user_agent("DocumentationBot/1.0")
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .user_agent("MyBot/1.0")
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-The user agent is also used when checking robots.txt rules, so make sure it matches any user agent specific rules you want to respect. `header("user-agent", ...)` updates both identities too. Changing it through a request hook does not update the configured robots identity.
+The user agent is also used when checking `robots.txt` rules, so make sure it matches any user agent specific rules you want to respect. `header("user-agent", ...)` updates both identities too. Changing it through a request hook does not update the configured robots identity.
 
 ## Extra headers
 
@@ -30,66 +34,100 @@ You can add extra headers to every request the crawler makes using the `header` 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn extra_headers() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .header("accept-language", "en-US")
-        .header("x-custom-header", "value")
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .header("Accept-Language", "en-US")
+        .header("X-Custom-Header", "value")
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-The headers are merged with the default headers. You can call `header` multiple times. Each call replaces the previous value for that name. Invalid header names or values cause `.build()` to fail. Headers also reach robots.txt requests. See [network safety](#network-safety) before adding secret headers.
+The headers will be merged with the default headers. You can call `header` multiple times. Each call will merge the new header with the previously set ones, replacing any previous value for the same name. Invalid header names or values cause `.build()` to fail. Headers also reach robots.txt requests. See [network safety](#network-safety) before adding secret headers.
 
 <a id="timeouts"></a>
 
 ## Timeouts
 
-By default, the crawler uses a 10 second connect timeout and a 30 second request timeout. You can change these values using `connect_timeout` and `request_timeout`. Both accept a `Duration`.
+By default, the crawler uses a 10 second timeout for connecting and a 30 second timeout for receiving a response. You can change these values using the `connect_timeout` and `request_timeout` methods. Both accept a `Duration`.
 
 ```rust,no_run
-use std::time::Duration;
 use spatie_crawler::{Crawler, HttpFetcher};
+use std::time::Duration;
 
-fn bounded_requests() -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fetcher = HttpFetcher::builder()
         .connect_timeout(Duration::from_secs(5))
         .build()?;
 
-    Crawler::builder("https://example.com")?
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .request_timeout(Duration::from_secs(20))
-        .build()
+        .request_timeout(Duration::from_secs(30))
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-The connect timeout limits how long to wait while connecting to the server. With the built-in transport, the request timeout covers the entire request, including all redirect hops and body reads. An optional renderer gets a separate deadline of the same `request_timeout` duration.
+The `connect_timeout` method sets the maximum amount of time to wait while trying to connect to the server. The `request_timeout` method sets the maximum amount of time to wait for the entire request (including the response) to complete. With the built-in transport, this includes all redirect hops and body reads. An optional renderer gets a separate deadline of the same `request_timeout` duration.
 
 ## Authentication
 
-When crawling sites that require authentication, you can use `basic_auth` on the transport or `bearer_token` on the crawler. The `basic_auth` method configures HTTP Basic authentication. The `bearer_token` method sets an `Authorization: Bearer` header. For another token type, set the `authorization` header directly.
+When crawling sites that require authentication, you can use the `basic_auth` or `bearer_token` methods. The `basic_auth` method is configured on the transport, while `bearer_token` is configured on the crawler.
+
+The `basic_auth` method configures HTTP Basic authentication for all requests.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
 
-fn basic_authenticated(username: &str, password: &str) -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fetcher = HttpFetcher::builder()
-        .basic_auth(username, password)
+        .basic_auth("username", "password")
         .build()?;
-    Crawler::builder("https://example.com")?
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
+```
 
-fn bearer_authenticated(token: &str) -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .bearer_token(token)
-        .build()
+The `bearer_token` method sets an `Authorization` header. It uses the `Bearer` type.
+
+```rust,no_run
+use spatie_crawler::Crawler;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .bearer_token("your-api-token")
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
+```
 
-fn custom_authorization(value: &str) -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .header("authorization", value)
-        .build()
+You can change the token type by setting the `Authorization` header directly.
+
+```rust,no_run
+use spatie_crawler::Crawler;
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .header("Authorization", "Token your-api-token")
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -97,38 +135,66 @@ Explicit request authorization takes precedence over Basic authentication defaul
 
 ## TLS verification
 
-When crawling sites with self-signed or invalid TLS certificates, you can disable certificate verification using `accept_invalid_certificates`.
+When crawling sites with self-signed or invalid TLS certificates (for example, a staging environment), you can disable certificate verification using the `accept_invalid_certificates` method.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
 
-fn staging_crawler() -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fetcher = HttpFetcher::builder()
         .accept_invalid_certificates(true)
         .build()?;
-    Crawler::builder("https://staging.example.com")?
+    let mut crawl = Crawler::builder("https://staging.example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-You should only use this for trusted test environments. In production, keep certificate verification enabled. See [network safety](#network-safety).
+You should only use this for trusted environments. In production, always keep TLS verification enabled. See [network safety](#network-safety).
 
 ## Proxy
 
-You can route crawler requests through a proxy server using the `proxy` method. It accepts a proxy URL, including an authenticated URL such as `http://username:password@proxy-server:8080`.
+You can route all crawler requests through a proxy server using the `proxy` method.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
 
-fn trusted_proxy_crawler(proxy_url: &str) -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fetcher = HttpFetcher::builder()
         .allow_private_networks(true)
-        .proxy(proxy_url)
+        .proxy("http://proxy-server:8080")
         .build()?;
-    Crawler::builder("https://example.com")?
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
+}
+```
+
+This accepts any proxy URL supported by reqwest, including authenticated proxies.
+
+```rust,no_run
+use spatie_crawler::{Crawler, HttpFetcher};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fetcher = HttpFetcher::builder()
+        .allow_private_networks(true)
+        .proxy("http://username:password@proxy-server:8080")
+        .build()?;
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fetcher)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -136,82 +202,99 @@ An explicit proxy requires `allow_private_networks(true)` and must enforce its o
 
 ## Cookies
 
-You can send cookies with requests using the `cookie` method. This is useful when you need to crawl a site that requires a session cookie or other cookie based authentication. The built-in transport also stores response cookies by default.
+You can send cookies with every matching request using the `cookie` method. This is useful when you need to crawl a site that requires a session cookie or other cookie based authentication. The built-in transport also stores response cookies by default.
 
-The `cookie` method accepts a URL and a Set-Cookie string. To share cookies across transports, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Add `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }` and `url = "2"` to your application for these types.
+The first argument is the URL the cookie belongs to. The second argument is a Set-Cookie string containing the cookie name, value and any domain/path attributes. Add `url = "2"` to your application for the URL type.
 
 ```rust,no_run
-use std::sync::Arc;
-use reqwest::cookie::Jar;
 use spatie_crawler::{Crawler, HttpFetcher};
 use url::Url;
 
-fn session_crawler() -> Result<Crawler, Box<dyn std::error::Error>> {
-    let site = Url::parse("https://example.com/")?;
-    let jar = Arc::new(Jar::default());
-    jar.add_cookie_str("session_id=example-session; Path=/; Secure", &site);
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let site = Url::parse("https://example.com")?;
     let fetcher = HttpFetcher::builder()
-        .cookie_jar(jar)
-        .cookie(&site, "language=en; Path=/; Secure")
+        .cookie(
+            &site,
+            "session_id=abc123; Domain=example.com; Path=/; Secure",
+        )
+        .cookie(&site, "token=xyz; Domain=example.com; Path=/; Secure")
         .build()?;
 
-    Ok(Crawler::builder(site.as_str())?.fetcher(fetcher).build()?)
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fetcher)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-Cookie scope follows reqwest's domain/path rules. Keep credentials out of source control, output and logs. See [network safety](#network-safety) for redirect behavior.
+To share cookies across transports, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Add `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }` to your application for that type. Cookie scope follows reqwest's domain/path rules. Keep credentials out of source control, output and logs. See [network safety](#network-safety) for redirect behavior.
 
 ## Query parameters
 
-You can add default query parameters to requests using the `query_parameters` method. These fill missing keys on each initial request URL. Existing keys, including duplicate values and empty values, win.
+You can append default query parameters to every initial request the crawler makes using the `query_parameters` method. This is useful for passing API keys or other parameters that need to be present on every request. These defaults only fill missing keys. Existing keys, including duplicate values and empty values, win.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
 
-fn query_defaults() -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fetcher = HttpFetcher::builder()
-        .query_parameters([("language", "en"), ("source", "audit")])
+        .query_parameters([("api_key", "your-key")])
         .build()?;
 
-    Crawler::builder("https://example.com/?language=nl")?
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-You can call `query_parameters` multiple times. Each call replaces defaults with the same key. Defaults also reach robots.txt fetches, but are not reattached to redirect targets and do not rewrite the frontier's stored URL identity. Prefer headers over query-string secrets when the target supports them.
+You can call `query_parameters` multiple times. Each call will merge the new parameters with the previously set ones, replacing defaults with the same key. Defaults also reach robots.txt fetches, but are not reattached to redirect targets and do not rewrite the frontier's stored URL identity. Prefer headers over query-string secrets when the target supports them.
 
 ## Retrying failed requests
 
-Some servers occasionally return errors or drop connections. You can configure the crawler to automatically retry failed requests using `retries` and `retry_delay`.
+Some servers occasionally return 5xx errors or drop connections. You can configure the crawler to automatically retry failed requests using the `retries` and `retry_delay` methods.
 
 ```rust,no_run
-use std::time::Duration;
 use spatie_crawler::Crawler;
+use std::time::Duration;
 
-fn retrying_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .retries(2)
         .retry_delay(Duration::from_millis(500))
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-The default is 2 retries, meaning up to 3 attempts per URL job. The default base delay is 500 ms. The delay increases linearly with each retry (500 ms, 1000 ms, 1500 ms, ...). `retries(0)` disables retries.
+The `retries` method sets the maximum number of retries per request. The `retry_delay` method sets the base delay between retries as a `Duration`. The delay increases linearly with each attempt (500ms, 1000ms, 1500ms, ...). The default is 2 retries with a base delay of 500 ms, meaning up to 3 attempts per URL job. `retries(0)` disables retries.
 
-Request errors, HTTP 429 and HTTP 5xx are retryable. Body-size and extraction errors are not. A valid `Retry-After` header in seconds or HTTP-date form can increase the wait. [Per-origin pacing](crawl-behavior.md#request-delay) also applies to each attempt. Robots.txt fetches do not use this page retry loop.
+A request will be retried when it results in a request error or a 429 or 5xx response status code. Body-size and extraction errors are not retried. A valid `Retry-After` header in seconds or HTTP-date form can increase the wait. [Per-origin pacing](crawl-behavior.md#request-delay) also applies to each attempt. Robots.txt fetches do not use this page retry loop.
 
-Use `retry_backoff` for a different schedule. Its synchronous closure receives the retry number starting at 1 and must be `Send + Sync + 'static`. This example waits 2, 4, 6 and 8 seconds:
+You can configure a different retry schedule using the `retry_backoff` method. Its synchronous closure receives the retry number starting at 1 and must be `Send + Sync + 'static`. This example waits 2, 4, 6 and 8 seconds:
 
 ```rust,no_run
-use std::time::Duration;
 use spatie_crawler::Crawler;
+use std::time::Duration;
 
-fn custom_retries() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .retries(4)
         .retry_backoff(|retry| Duration::from_secs(2 * retry as u64))
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -224,58 +307,68 @@ Use synchronous hooks for small mutations. Repeated hooks compose in registratio
 ```rust,no_run
 use spatie_crawler::{Crawler, fetch::header_value};
 
-fn request_hooks() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .configure_request(|request| {
-            request.headers.insert("x-audit", header_value("content")?);
+            request
+                .headers
+                .insert("x-custom-header", header_value("value")?);
             Ok(())
         })
-        .configure_response(|response| {
-            response.headers.remove("x-internal-debug");
-            Ok(())
-        })
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-Response hooks run after fetching/rendering and before extraction. They may replace headers or body. The body-size limit is checked again afterward. The renderer receives the successful fetch attempt's request, including request-hook mutations.
+Use `configure_response` for response hooks. They run after fetching/rendering and before extraction and may replace headers or body. The body-size limit is checked again afterward. The renderer receives the successful fetch attempt's request, including request-hook mutations.
 
 ## Asynchronous middleware
 
-You can add custom middleware to the HTTP transport using the `middleware` method. This lets you hook into the request/response lifecycle for logging, caching or modifying headers.
+You can add custom middleware to the underlying HTTP client using the `middleware` method. This lets you hook into the request/response lifecycle for logging, caching, modifying headers, or any other purpose.
 
-Implement `FetchMiddleware` to wrap a complete transport fetch, including its guarded redirects and body download. It can await work or return a cached response instead of calling `next`. You can call `middleware` multiple times. Middleware enters in registration order and responses unwind in reverse. It wraps robots.txt fetches too, unlike crawler request hooks. It does not run once per redirect hop.
+The argument is a type that implements `FetchMiddleware`. It wraps a complete transport fetch, including its guarded redirects and body download, and can await work or return a cached response instead of calling `next`. You can call `middleware` multiple times to add multiple middlewares. They will be entered in the order they are added, and responses unwind in reverse. Middleware wraps robots.txt fetches too, unlike crawler request hooks. It does not run once per redirect hop.
 
 Add `async-trait = "0.1"` to your application for this example.
 
 ```rust,no_run
 use async_trait::async_trait;
 use spatie_crawler::{
-    Crawler, FetchMiddleware, FetchRequest, FetchResponse, Fetcher, HttpFetcher,
+    Crawler, FetchMiddleware, FetchRequest, FetchResponse, Fetcher,
+    HttpFetcher, fetch::header_value,
 };
 
-struct StatusLogger;
+struct AddCustomHeader;
 
 #[async_trait]
-impl FetchMiddleware for StatusLogger {
+impl FetchMiddleware for AddCustomHeader {
     async fn handle(
         &self,
-        request: FetchRequest,
+        mut request: FetchRequest,
         next: &dyn Fetcher,
     ) -> spatie_crawler::Result<FetchResponse> {
-        let response = next.fetch(request).await?;
-        eprintln!("HTTP {}", response.status);
-        Ok(response)
+        request
+            .headers
+            .insert("x-custom-header", header_value("value")?);
+        next.fetch(request).await
     }
 }
 
-fn middleware_crawler() -> spatie_crawler::Result<Crawler> {
-    let fetcher = HttpFetcher::builder().middleware(StatusLogger).build()?;
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fetcher = HttpFetcher::builder().middleware(AddCustomHeader).build()?;
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
+
+Unlike Guzzle, `middleware` does not accept a name argument. Register logging middleware before caching middleware when you want logging to wrap the cache as well as network requests.
 
 ## Custom transports
 
@@ -283,18 +376,22 @@ To replace HTTP fetching, implement `Fetcher` and pass it to `.fetcher(...)`. Th
 
 ## Redirects
 
-By default, the crawler follows redirects and tracks the redirect chain. The final URL becomes the base for extracting links, and `page.redirects` contains the chain.
+By default, the crawler follows redirects and tracks the redirect chain. This means that when a URL redirects to another location, the crawler will follow the redirect and use the final URL as the base for extracting links. The `page.redirects` field contains the chain.
 
-The transport follows at most 10 redirects by default. You can change this using `max_redirects`.
+The transport follows at most 10 redirects by default. If you need to disable redirect following, you can set `max_redirects` to zero:
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
 
-fn bounded_redirects() -> spatie_crawler::Result<Crawler> {
-    let fetcher = HttpFetcher::builder().max_redirects(5).build()?;
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fetcher = HttpFetcher::builder().max_redirects(0).build()?;
+    let mut crawl = Crawler::builder("https://example.com")?
         .fetcher(fetcher)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 

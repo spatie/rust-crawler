@@ -3,7 +3,7 @@ title: Tracking progress
 weight: 6
 ---
 
-The crawler provides real-time progress tracking through `Progress` and reports why a crawl stopped through the `FinishReason` enum.
+The crawler provides real-time progress tracking through the `Progress` object and reports why a crawl stopped through the `FinishReason` enum.
 
 ## Progress
 
@@ -12,15 +12,23 @@ Every event contains a `Progress` snapshot. Here's an example that logs progress
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
 
-fn configured() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .on_event(|event| {
             if let CrawlEvent::Page { page, progress } = event {
-                println!("{} succeeded, {} failed, {} queued: {}",
-                    progress.succeeded, progress.failed, progress.queued, page.url);
+                println!(
+                    "[{}/{}] {}",
+                    progress.succeeded + progress.failed,
+                    progress.discovered,
+                    page.url
+                );
             }
         })
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -45,6 +53,39 @@ Stored counts survive checkpoint resumes. `retries`, `malformed` and `elapsed_ms
 
 The `Finished` event contains a `FinishReason` enum that tells you why the crawl stopped:
 
+```rust,no_run
+use spatie_crawler::{CrawlEvent, Crawler, FinishReason};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .max_pages_total(100)
+        .build()?
+        .crawl();
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Finished {
+            reason,
+            progress,
+            error,
+        } = event
+        {
+            println!("Crawl finished: {reason:?}");
+            println!(
+                "Crawled {} URLs, {} failed",
+                progress.succeeded, progress.failed
+            );
+            if reason == FinishReason::Completed {
+                println!("All URLs have been processed");
+            }
+            if let Some(error) = error {
+                return Err(error.into());
+            }
+        }
+    }
+    Ok(())
+}
+```
+
 | Reason | Meaning |
 | --- | --- |
 | `Completed` | No work remains. |
@@ -61,13 +102,17 @@ The `Finished` event contains a `FinishReason` enum that tells you why the crawl
 `Progress::prometheus()` returns a text-format snapshot with fixed `crawler_*` gauge names and no URL labels. It includes `crawler_elapsed_seconds` for the current execution. Serve the latest snapshot from your application's metrics endpoint; the library does not start a server.
 
 ```rust,no_run
-use spatie_crawler::CrawlEvent;
+use spatie_crawler::{CrawlEvent, Crawler};
 
-fn final_metrics(event: &CrawlEvent) -> Option<String> {
-    match event {
-        CrawlEvent::Finished { progress, .. } => Some(progress.prometheus()),
-        _ => None,
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?.build()?.crawl();
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Finished { progress, .. } = event {
+            println!("{}", progress.prometheus());
+        }
     }
+    Ok(())
 }
 ```
 

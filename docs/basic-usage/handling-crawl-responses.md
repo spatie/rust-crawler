@@ -3,21 +3,33 @@ title: Crawl responses
 weight: 2
 ---
 
-When a URL is successfully crawled, its `Page` event contains a `Page` with the response and information about where the URL was found:
+When a URL is successfully crawled, your callback or observer receives a `Page` object. It is delivered inside a `CrawlEvent::Page` and provides access to the response and information about where the URL was found:
 
 ```rust,no_run
-use spatie_crawler::Page;
+use spatie_crawler::{CrawlEvent, Crawler};
 
-fn inspect(page: &Page) {
-    println!("{} -> {} ({})", page.url, page.final_url, page.status);
-    println!("{} bytes, {} attempts", page.body.len(), page.attempts);
-    println!("Title: {:?}", page.document.metadata.title);
-    println!("Found on: {:?}", page.discovered.found_on);
-    println!("Link text: {:?}", page.discovered.link_text);
-    println!("Depth: {}, type: {:?}", page.discovered.depth, page.discovered.resource_type);
-    if let Some(value) = page.headers.get("content-type") {
-        println!("Content-Type: {value:?}");
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?.build()?.crawl();
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Page { page: response, .. } = event {
+            let status = response.status;
+            let body = response.text();
+            let header = response.headers.get("Name");
+            let headers = &response.headers;
+            let dom = response.dom();
+            let successful = response.is_successful();
+            let redirect = response.is_redirect();
+            let found_on_url = &response.discovered.found_on;
+            let link_text = &response.discovered.link_text;
+            let depth = response.discovered.depth;
+            let resource_type = response.discovered.resource_type;
+            let stats = &response.statistics;
+            let redirect_history = &response.redirects;
+            let was_redirected = !response.redirects.is_empty();
+        }
     }
+    Ok(())
 }
 ```
 
@@ -29,7 +41,26 @@ Headers use reqwest's `HeaderMap`. Use `get_all` for repeated values. When seria
 
 ## Transfer statistics
 
-Each page includes transfer statistics and timings in milliseconds:
+Each response includes a `TransferStatistics` object with typed fields for timing data and other transfer details:
+
+```rust,no_run
+use spatie_crawler::{CrawlEvent, Crawler};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .on_event(|event| {
+            if let CrawlEvent::Page { page: response, .. } = event {
+                let stats = &response.statistics;
+                println!("{:?} ms: {}", stats.total_ms, response.final_url);
+            }
+        })
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
+}
+```
 
 | Field | Meaning |
 | --- | --- |
@@ -44,28 +75,78 @@ Each page includes transfer statistics and timings in milliseconds:
 
 `download_bytes_per_second()` divides downloaded bytes by total transfer time. It returns `None` when elapsed milliseconds are zero. Bytes read can exceed the retained body length in [prefix mode](../configuring-the-crawler/handling-responses.md#maximum-response-size); they are not compressed wire bytes or the original full response size.
 
-The default reqwest transport does not expose exact DNS, TCP, TLS or first-byte phase timings. `dns_ms`, `connect_ms`, `tls_ms` and `ttfb_ms` are `None`, not zero-duration measurements. Exact request-wire size is also unavailable. A custom fetcher may supply phase timings. Fakes use default statistics.
+All timing fields return values in milliseconds. They return `None` when the stat is unavailable. The default reqwest transport does not expose exact DNS, TCP, TLS or first-byte phase timings: `dns_ms`, `connect_ms`, `tls_ms` and `ttfb_ms` are `None`, not zero-duration measurements. Exact request-wire size is also unavailable. A custom fetcher may supply phase timings. Fakes use default statistics rather than PHP's `null` statistics object.
 
 Browser rendering preserves the original HTTP status and transfer statistics. Render time is measured separately.
 
 ## Redirect history
 
-When the crawler follows redirects, `page.redirects` contains their destinations in order, including the final destination. It does not include the original request URL. An empty vector means no redirect.
+When the crawler follows redirects (which is the default), you can inspect the redirect chain for any response:
 
-The crawler follows up to 10 redirects by default. See [configuring requests](../configuring-the-crawler/configuring-requests.md) to change that limit and review redirect safety.
+```rust,no_run
+use spatie_crawler::{CrawlEvent, Crawler};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .on_event(|event| {
+            if let CrawlEvent::Page { page: response, .. } = event {
+                if !response.redirects.is_empty() {
+                    let redirect_history: Vec<_> = response
+                        .redirects
+                        .iter()
+                        .map(|url| url.as_str())
+                        .collect();
+                    println!(
+                        "{} redirected through: {}",
+                        response.url,
+                        redirect_history.join(" → ")
+                    );
+                }
+            }
+        })
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
+}
+```
+
+The `redirects` field contains the destinations visited in order, including the final destination but not the original request URL. It is empty when the response went through no redirects.
+
+The crawler follows up to 10 redirects per request by default, which protects against infinite redirect loops. To change this limit, see [configuring requests](../configuring-the-crawler/configuring-requests.md) and review redirect safety.
 
 ## Using the DOM crawler
 
-The `dom()` method returns a `scraper::Html`, which makes it easy to extract structured data from pages. Add `scraper = "0.24"` to use this example:
+The `dom()` method returns a `scraper::Html` instance, which makes it easy to extract structured data from pages. Add `scraper = "0.24"` to use this example:
 
 ```rust,no_run
 use scraper::Selector;
-use spatie_crawler::Page;
+use spatie_crawler::{CrawlEvent, Crawler};
 
-fn headings(page: &Page) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let dom = page.dom();
-    let selector = Selector::parse("h1")?;
-    Ok(dom.select(&selector).map(|node| node.text().collect()).collect())
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?.build()?.crawl();
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Page { page: response, .. } = event {
+            let dom = response.dom();
+            let title_selector = Selector::parse("title")?;
+            let h1_selector = Selector::parse("h1")?;
+            let title = dom
+                .select(&title_selector)
+                .next()
+                .map(|node| node.text().collect::<String>())
+                .unwrap_or_default();
+            let h1 = dom
+                .select(&h1_selector)
+                .next()
+                .map(|node| node.text().collect::<String>())
+                .unwrap_or_default();
+
+            println!("{}: {title}", response.url);
+        }
+    }
+    Ok(())
 }
 ```
 
@@ -78,15 +159,31 @@ Keep the returned DOM when making several queries, so you don't parse the body a
 HTTP 4xx/5xx responses produce `Failed` events after applicable retries. Their optional `response` retains status, headers, body, redirects and statistics. Transport failures have no response:
 
 ```rust,no_run
-use spatie_crawler::CrawlEvent;
+use spatie_crawler::{CrawlEvent, Crawler};
 
-fn inspect_failure(event: &CrawlEvent) {
-    if let CrawlEvent::Failed { url, kind, error, response, .. } = event {
-        eprintln!("{}: {kind:?}: {error}", url.url);
-        if let Some(response) = response {
-            eprintln!("HTTP {}, {} bytes", response.status, response.body.len());
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?.build()?.crawl();
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Failed {
+            url,
+            kind,
+            error,
+            response,
+            ..
+        } = event
+        {
+            eprintln!("{}: {kind:?}: {error}", url.url);
+            if let Some(response) = response {
+                eprintln!(
+                    "HTTP {}, {} bytes",
+                    response.status,
+                    response.body.len()
+                );
+            }
         }
     }
+    Ok(())
 }
 ```
 

@@ -3,70 +3,104 @@ title: Testing
 weight: 6
 ---
 
-The crawler provides a `FakeFetcher` that lets you test your crawl logic without making real HTTP requests. Map URLs to `FakeResponse` values:
+The crawler provides a `FakeFetcher` that lets you test your crawl logic without making real HTTP requests. Pass URLs mapped to HTML responses:
 
 ```rust
-use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse, FinishReason};
+use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawled = Vec::new();
     let fake = FakeFetcher::new()
-        .route("https://example.com/", FakeResponse::html(
-            r#"<a href="/one">One</a> <a href="/one#details">One again</a>"#,
-        ))
-        .route("https://example.com/one", FakeResponse::html("<a href='/two'>Two</a>"));
+        .route(
+            "https://example.com/",
+            FakeResponse::html(
+                r#"<html><body><a href="/about">About</a></body></html>"#,
+            ),
+        )
+        .route(
+            "https://example.com/about",
+            FakeResponse::html("<html><body>About page</body></html>"),
+        );
 
     let mut crawl = Crawler::builder("https://example.com")?
-        .fetcher(fake.clone())
+        .fetcher(fake)
         .respect_robots(false)
-        .retries(0)
-        .max_depth(1)
         .build()?
         .crawl();
-    let mut urls = Vec::new();
-    let mut finished = false;
     while let Some(event) = crawl.next().await {
         match event {
-            CrawlEvent::Page { page, .. } => urls.push(page.url.to_string()),
-            CrawlEvent::Failed { error, .. } => panic!("unexpected failure: {error}"),
-            CrawlEvent::Finished { reason, error, .. } => {
-                assert_eq!(reason, FinishReason::Completed);
-                assert!(error.is_none());
-                finished = true;
+            CrawlEvent::Page { page, .. } => crawled.push(page.url.to_string()),
+            CrawlEvent::Failed { error, .. } => {
+                panic!("unexpected failure: {error}")
             }
+            CrawlEvent::Finished {
+                error: Some(error), ..
+            } => return Err(error.into()),
             _ => {}
         }
     }
-    urls.sort();
-    assert_eq!(urls, ["https://example.com/", "https://example.com/one"]);
-    assert_eq!(fake.requests().len(), 2);
-    assert!(finished);
+    crawled.sort();
+    assert_eq!(
+        crawled,
+        ["https://example.com/", "https://example.com/about"]
+    );
     Ok(())
 }
 ```
 
-This collects the seed and its direct link, while checking deduplication and the depth limit. In an application test, use `#[tokio::test] async fn ...` instead of a standalone `main`.
+`crawled` contains both URLs. In an application test, use `#[tokio::test] async fn ...` instead of a standalone `main`.
 
 ## How faking works
 
-`FakeFetcher` replaces the HTTP transport. Routes match parsed URLs, including trailing slashes and query ordering. `https://example.com` becomes `https://example.com/`. You can use `*` for wildcard matching; the first registered route wins.
+When `FakeFetcher` is used, the crawler replaces the HTTP transport with a fake handler that returns responses from the routes you provided. Requests use parsed URLs: `https://example.com` becomes `https://example.com/`. Route patterns are literal strings, so include that trailing slash. Query ordering remains significant. You can use `*` for wildcard matching; the first registered route wins.
 
 Unmatched or exhausted routes return request errors; they never make real HTTP requests. Either disable robots checks as above, or add a `https://example.com/robots.txt` route. A 404 response there represents a missing robots file with no restrictions.
 
 ## Faking with custom status codes and headers
 
-```rust,no_run
-use spatie_crawler::{FakeFetcher, FakeResponse};
+```rust
+use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse};
 
-fn fixtures() -> spatie_crawler::Result<FakeFetcher> {
-    Ok(FakeFetcher::new()
-        .route("https://example.com/robots.txt", FakeResponse::new("").status(404))
-        .sequence("https://example.com/temporary", [
-            FakeResponse::html("Busy").status(503).header("retry-after", "0")?,
-            FakeResponse::html("Recovered"),
-        ])
-        .route("https://example.com/private", FakeResponse::html("Forbidden").status(403))
-        .route("https://example.com/network-error", FakeResponse::error("connection reset")))
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fake = FakeFetcher::new()
+        .route(
+            "https://example.com/",
+            FakeResponse::html(r#"<html><a href="/redirect">Link</a></html>"#),
+        )
+        .route(
+            "https://example.com/redirect",
+            FakeResponse::new("")
+                .status(301)
+                .header("location", "https://example.com/new-location")?,
+        )
+        .route(
+            "https://example.com/protected",
+            FakeResponse::html("Forbidden").status(403),
+        )
+        .route(
+            "https://example.com/audio.mp3",
+            FakeResponse::new("audio data")
+                .header("content-type", "audio/mpeg")?,
+        );
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fake)
+        .respect_robots(false)
+        .build()?
+        .crawl();
+    while let Some(event) = crawl.next().await {
+        match event {
+            CrawlEvent::Failed { error, .. } => {
+                panic!("unexpected failure: {error}")
+            }
+            CrawlEvent::Finished {
+                error: Some(error), ..
+            } => return Err(error.into()),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 ```
 
@@ -74,10 +108,145 @@ fn fixtures() -> spatie_crawler::Result<FakeFetcher> {
 
 The fake does not simulate cookies, redirects or DNS enforcement. Use local HTTP fixture servers for those tests.
 
+## Faking with URL collection
+
+You can collect URLs from a fake crawl too:
+
+```rust
+use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fake = FakeFetcher::new()
+        .route("https://example.com/", FakeResponse::html(
+            r#"<html><a href="/page-1">Page 1</a><a href="/page-2">Page 2</a></html>"#,
+        ))
+        .route("https://example.com/page-1", FakeResponse::html("<html>Page 1</html>"))
+        .route("https://example.com/page-2", FakeResponse::html("<html>Page 2</html>"));
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fake)
+        .respect_robots(false)
+        .build()?
+        .crawl();
+    let mut urls = Vec::new();
+    while let Some(event) = crawl.next().await {
+        match event {
+            CrawlEvent::Page { page, .. } => urls.push(page.url.to_string()),
+            CrawlEvent::Failed { error, .. } => {
+                panic!("unexpected failure: {error}")
+            }
+            CrawlEvent::Finished {
+                error: Some(error), ..
+            } => return Err(error.into()),
+            _ => {}
+        }
+    }
+    urls.sort();
+    assert_eq!(
+        urls,
+        [
+            "https://example.com/",
+            "https://example.com/page-1",
+            "https://example.com/page-2"
+        ]
+    );
+    Ok(())
+}
+```
+
 ## Testing depth limits
 
-Use `max_depth(1)` to fetch only the seed and its direct links. The example above links to `/two` from `/one`, then asserts that `/two` was not fetched. Use an asymmetric fixture like this to catch an off-by-one depth error.
+```rust
+use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fake = FakeFetcher::new()
+        .route(
+            "https://example.com/",
+            FakeResponse::html(
+                r#"<html><a href="/level-1">Level 1</a></html>"#,
+            ),
+        )
+        .route(
+            "https://example.com/level-1",
+            FakeResponse::html(
+                r#"<html><a href="/level-2">Level 2</a></html>"#,
+            ),
+        )
+        .route(
+            "https://example.com/level-2",
+            FakeResponse::html("<html>Level 2</html>"),
+        );
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fake)
+        .respect_robots(false)
+        .max_depth(1)
+        .build()?
+        .crawl();
+    let mut urls = Vec::new();
+    while let Some(event) = crawl.next().await {
+        match event {
+            CrawlEvent::Page { page, .. } => urls.push(page.url.to_string()),
+            CrawlEvent::Failed { error, .. } => {
+                panic!("unexpected failure: {error}")
+            }
+            CrawlEvent::Finished {
+                error: Some(error), ..
+            } => return Err(error.into()),
+            _ => {}
+        }
+    }
+    urls.sort();
+    assert_eq!(
+        urls,
+        ["https://example.com/", "https://example.com/level-1"]
+    );
+    Ok(())
+}
+```
+
+Only the start URL and level-1 are crawled, at depths 0 and 1.
 
 ## Testing finish reasons
 
-You can assert which `FinishReason` arrived in the `Finished` event, as the example does for `Completed`. Set `max_pages(1)` on the same crawl to test `PageLimit` instead. Always inspect the optional `error` too, so a scheduler failure cannot pass unnoticed.
+You can assert which `FinishReason` arrived in the `Finished` event:
+
+```rust
+use spatie_crawler::{
+    CrawlEvent, Crawler, FakeFetcher, FakeResponse, FinishReason,
+};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let fake = FakeFetcher::new()
+        .route(
+            "https://example.com/",
+            FakeResponse::html(r#"<html><a href="/page">Page</a></html>"#),
+        )
+        .route(
+            "https://example.com/page",
+            FakeResponse::html("<html>Page</html>"),
+        );
+    let mut crawl = Crawler::builder("https://example.com")?
+        .fetcher(fake)
+        .respect_robots(false)
+        .max_pages_total(1)
+        .build()?
+        .crawl();
+    let mut reason = None;
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Finished {
+            reason: finished,
+            error,
+            ..
+        } = event
+        {
+            assert!(error.is_none());
+            reason = Some(finished);
+        }
+    }
+    assert_eq!(reason, Some(FinishReason::PageLimit));
+    Ok(())
+}
+```

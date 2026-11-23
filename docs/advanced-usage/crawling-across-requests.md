@@ -3,35 +3,26 @@ title: Crawling across requests
 weight: 4
 ---
 
-You can use `max_pages` to break up long running crawls across multiple requests or worker jobs. This is useful in serverless environments or when you want to avoid timeouts. See [setting crawl limits](../configuring-the-crawler/setting-crawl-limits.md) for all available options.
+You can use `max_pages()` to break up long running crawls across multiple HTTP requests. This is useful in serverless environments or when you want to avoid timeouts. See [setting crawl limits](../configuring-the-crawler/setting-crawl-limits.md) for all available limit options.
 
 ## Initial request
 
-To start crawling across different requests, create a `SqliteStore` and pass it to the crawler. The store saves queued URLs and their processing state as the crawl progresses, without a separate serialization step:
+To start crawling across different requests, create a queue instance and pass it to the crawler. The crawler will fill the queue as pages are processed and new URLs are discovered. Use `SqliteStore` to save queued URLs and their processing state without a separate serialization step:
 
 ```rust,no_run
-use spatie_crawler::{CrawlEvent, Crawler, SqliteStore};
-use std::time::Duration;
+use spatie_crawler::{Crawler, SqliteStore};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = SqliteStore::open("crawl.sqlite")?;
+
     let mut crawl = Crawler::builder("https://example.com")?
+        .store(queue)
         .max_pages(10)
-        .max_pages_total(1_000)
-        .time_limit_total(Duration::from_secs(3_600))
-        .store(SqliteStore::open("crawl.sqlite")?)
         .build()?
         .crawl();
 
-    while let Some(event) = crawl.next().await {
-        match event {
-            CrawlEvent::Page { page, .. } => println!("{}", page.url),
-            CrawlEvent::Finished { reason, error, .. } => {
-                eprintln!("{reason:?}: {error:?}");
-            }
-            _ => {}
-        }
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
@@ -40,35 +31,29 @@ Keep reading until the stream ends before reopening the checkpoint. If your requ
 
 ## Subsequent requests
 
-For following requests, reopen the same database and pass it to the crawler:
+For following requests, reopen the queue and pass it to the crawler:
 
 ```rust,no_run
-use spatie_crawler::{CrawlEvent, Crawler, SqliteStore};
-use std::time::Duration;
+use spatie_crawler::{Crawler, SqliteStore};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = SqliteStore::open("crawl.sqlite")?;
+
     let mut crawl = Crawler::builder("https://example.com")?
+        .store(queue)
         .max_pages(10)
-        .max_pages_total(1_000)
-        .time_limit_total(Duration::from_secs(3_600))
-        .store(SqliteStore::open("crawl.sqlite")?)
         .build()?
         .crawl();
 
-    while let Some(event) = crawl.next().await {
-        if let CrawlEvent::Finished { reason, progress, error } = event {
-            eprintln!(
-                "{reason:?}, {} queued, {} attempts total, error: {error:?}",
-                progress.queued, progress.attempted,
-            );
-        }
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
 
-This processes another batch of up to ten URLs, up to 1,000 attempts and one hour across executions. Use the same seed and reapply your configuration: the database stores crawl state, not headers, filters or renderer settings. A different seed is rejected. Use a new database for a fresh crawl.
+The behavior is based on the information in the queue. Only if the same database is opened will the crawler continue where it left off. When a completely new database is passed, the limits of previous crawls won't apply.
+
+This processes another batch of up to ten URLs. Use the same seed and reapply your configuration: the database stores crawl state, not headers, filters or renderer settings. A different seed is rejected. You can also set [total page and time limits](../configuring-the-crawler/setting-crawl-limits.md) across executions.
 
 <a id="checkpoint-guarantees"></a>
 

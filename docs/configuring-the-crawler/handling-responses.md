@@ -7,17 +7,22 @@ weight: 5
 
 ## Maximum response size
 
-Most HTML pages are quite small, but the crawler could accidentally pick up on large files such as PDFs and MP3s. To keep memory usage low, the default response-body limit is 2 MiB, or `2 * 1024 * 1024` bytes.
+Most HTML pages are quite small, but the crawler could accidentally pick up on large files such as PDFs and MP3s. To keep memory usage low, the crawler will only use responses up to 2 MiB, or `2 * 1024 * 1024` bytes, by default. If a response becomes larger than 2 MiB while streaming, the crawler will stop streaming it and report a failure rather than assume an empty response body.
 
 You can change the maximum response size using the `max_response_bytes` method. The value must be positive.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn bounded_bodies() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .max_response_bytes(3 * 1024 * 1024)
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Use a 3 MB maximum
+    let mut crawl = Crawler::builder("https://example.com")?
+        .max_response_bytes(1024 * 1024 * 3)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -28,11 +33,15 @@ To extract from the beginning of large responses instead, opt into `ResponseBody
 ```rust,no_run
 use spatie_crawler::{Crawler, ResponseBodyPolicy};
 
-fn prefix_bodies() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .max_response_bytes(512 * 1024)
         .response_body_policy(ResponseBodyPolicy::Prefix)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -48,35 +57,25 @@ The cap limits individual responses, not total process memory. Concurrent bodies
 
 ## Allowed MIME types
 
-By default, every found page will be downloaded up to the maximum response size. You can limit which content types should be processed using the `allowed_mime_types` method.
+By default, every found page will be downloaded (up to the maximum response size). You can limit which content types should be parsed for additional links using the `allowed_mime_types` method.
 
 ```rust,no_run
-use spatie_crawler::{CrawlEvent, Crawler};
+use spatie_crawler::Crawler;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut crawl = Crawler::builder("https://example.com")?
-        .allowed_mime_types(["text/html", "application/xhtml+xml"])
+        .allowed_mime_types(["text/html", "text/plain"])
         .build()?
         .crawl();
-
-    while let Some(event) = crawl.next().await {
-        match event {
-            CrawlEvent::Skipped { url, reason, .. } => {
-                println!("Skipped {}: {reason}", url.url);
-            }
-            CrawlEvent::Failed { url, error, .. } => {
-                eprintln!("{}: {error}", url.url);
-            }
-            CrawlEvent::Finished { error: Some(error), .. } => return Err(error.into()),
-            _ => {}
-        }
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
 
-MIME filtering happens after fetching, optional rendering and response hooks. It does not avoid downloading disallowed bodies or save their bandwidth. Disallowed responses produce `Skipped` with reason `"MIME type"`, not `Page` with an empty body. They count toward page budgets but do not undergo extraction or contribute discoveries. HTTP error statuses are handled before MIME filtering and still produce failures.
+This will prevent parsing pages that have different MIME types, like binary files or audio/video that are unlikely to have links embedded in them. Unlike PHP, this feature does not prevent downloading their bodies or save their bandwidth. MIME filtering happens after fetching, optional rendering and response hooks.
+
+When a response has a non-allowed MIME type, the crawler will still notify your observers via `Skipped` with reason `"MIME type"`, rather than a `Page` event with an empty body. This lets you track all URLs the crawler visits, regardless of content type. The crawler skips URL extraction for these responses, but they still count toward page budgets. HTTP error statuses are handled before MIME filtering and still produce failures.
 
 The allowlist matches exact media types case-insensitively, ignoring the response's `Content-Type` parameters. It does not support wildcard patterns. An empty list disables filtering. A response without a Content-Type does not match a nonempty list of ordinary media types.
 

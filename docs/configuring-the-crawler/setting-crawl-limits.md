@@ -12,10 +12,14 @@ You can limit how deep the crawler will go using the `max_depth` method.
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn shallow_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .max_depth(2)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -27,30 +31,54 @@ The crawler fetches pages at the maximum depth but does not schedule their disco
 
 The crawl behavior can be controlled with these options:
 
-| Method | Budget |
-| --- | --- |
-| `max_pages(count)` | URL jobs in this execution |
-| `max_pages_total(count)` | Persisted URL-attempt budget across executions |
-| `time_limit(duration)` | Elapsed time in this execution |
-| `time_limit_total(duration)` | Cumulative elapsed time across executions |
+- `max_pages_total()`: the maximum number of URLs to crawl across all executions
+- `max_pages()`: how many URLs to process during the current crawl
+- `time_limit_total()`: the maximum execution time across all executions, expressed as a `Duration`
+- `time_limit()`: the maximum execution time for the current crawl, expressed as a `Duration`
 
-All four default to unlimited. When both execution and cumulative limits are set, the tighter remaining budget wins. Zero pages is valid and fetches nothing. When a limit stops the crawl with work remaining, the final `CrawlEvent::Finished` reports `FinishReason::PageLimit` or `FinishReason::TimeLimit`. Inspect its `error` too for storage or scheduler failures.
+When any of these limits are reached with work remaining, the crawler stops and reports a `FinishReason` in the final `CrawlEvent::Finished`. This will be `FinishReason::PageLimit` or `FinishReason::TimeLimit`. See [tracking progress](/docs/rust-crawler/v1/basic-usage/tracking-progress) for details. Inspect the final event's `error` too for storage or scheduler failures.
+
+All four default to unlimited. When both execution and cumulative limits are set, the tighter remaining budget wins. Zero pages is valid and fetches nothing.
 
 Page budgets count URL jobs, including HTTP/transport failures, MIME skips and noindex skips. A retry stays in the same job. Scope, depth and robots.txt refusals before fetching do not consume page attempts. Robots requests are not page attempts. Attempt slots are reserved before concurrent work, preventing page-budget overshoot. For persisted budget and crash behavior, see [checkpoint guarantees](../advanced-usage/crawling-across-requests.md#checkpoint-guarantees).
 
 ## Using the total crawl limit
 
-The `max_pages_total` method allows you to limit the total number of URL jobs across executions. Use the same `SqliteStore` checkpoint to resume the crawl.
+The `max_pages_total()` method allows you to limit the total number of URLs to crawl, no matter how often you call the crawler. You must use the same store, such as the `SqliteStore` checkpoint below, to retain the total across executions.
 
 ```rust,no_run
-use std::path::Path;
-use spatie_crawler::{Crawler, SqliteStore};
+use spatie_crawler::{CrawlEvent, Crawler, FinishReason, SqliteStore};
+use std::sync::Arc;
 
-fn total_limit(database: &Path) -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .store(SqliteStore::open(database)?)
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = Arc::new(SqliteStore::open("crawl.sqlite")?);
+
+    // Crawls 5 URLs and ends.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
         .max_pages_total(5)
-        .build()
+        .build()?
+        .crawl();
+    let mut reason = FinishReason::Completed;
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Finished {
+            reason: finished, ..
+        } = event
+        {
+            reason = finished;
+        }
+    }
+    // reason will be FinishReason::PageLimit if work remains.
+
+    // Doesn't crawl further as the total limit is reached.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
+        .max_pages_total(5)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -58,37 +86,73 @@ Once the stored attempt count reaches 5, reopening the same checkpoint with this
 
 ## Using the current crawl limit
 
-The `max_pages` method limits how many URL jobs will be processed in a single execution. This is especially useful when [crawling across multiple requests](../advanced-usage/crawling-across-requests.md).
+The `max_pages()` method limits how many URLs will be crawled in a single execution. This is especially useful when [crawling across multiple requests](/docs/rust-crawler/v1/advanced-usage/crawling-across-requests). This code will process up to 5 pages with each execution, without a total limit of pages to crawl.
 
 ```rust,no_run
-use std::path::Path;
 use spatie_crawler::{Crawler, SqliteStore};
+use std::sync::Arc;
 
-fn current_limit(database: &Path) -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .store(SqliteStore::open(database)?)
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = Arc::new(SqliteStore::open("crawl.sqlite")?);
+
+    // Crawls 5 URLs and ends.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
         .max_pages(5)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+
+    // Crawls the next 5 URLs and ends.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
+        .max_pages(5)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-Each execution processes up to 5 URL jobs, without a total page limit. Reopen the checkpoint after the previous stream has ended to process the next batch.
+Reuse the store only after the previous stream has ended. Across processes, reopen the same checkpoint to process the next batch.
 
 ## Using time limits
 
-The `time_limit_total` method sets the maximum execution time across all executions. The `time_limit` method sets the maximum execution time for a single crawl. Both accept a `Duration`.
+The `time_limit_total()` method sets the maximum execution time across all executions. The `time_limit()` method sets the maximum execution time for a single crawl. Both accept a `Duration`.
 
 ```rust,no_run
-use std::path::Path;
+use spatie_crawler::{CrawlEvent, Crawler, FinishReason, SqliteStore};
+use std::sync::Arc;
 use std::time::Duration;
-use spatie_crawler::{Crawler, SqliteStore};
 
-fn timed_crawler(database: &Path) -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .store(SqliteStore::open(database)?)
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Stop crawling after 60 seconds total
+    let mut crawl = Crawler::builder("https://example.com")?
         .time_limit_total(Duration::from_secs(60))
+        .build()?
+        .crawl();
+    let mut reason = FinishReason::Completed;
+    while let Some(event) = crawl.next().await {
+        if let CrawlEvent::Finished {
+            reason: finished, ..
+        } = event
+        {
+            reason = finished;
+        }
+    }
+    // reason will be FinishReason::TimeLimit if time ran out.
+
+    // Stop each execution after 30 seconds, but allow resuming
+    let queue = Arc::new(SqliteStore::open("crawl.sqlite")?);
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
         .time_limit(Duration::from_secs(30))
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -100,39 +164,44 @@ Use [request timeouts](configuring-requests.md#timeouts) to bound individual asy
 
 ## Combining limits
 
-All limits can be combined to control the crawler. This function processes at most 5 URL jobs per invocation, up to 10 persisted attempts in total, with execution and cumulative time limits.
+All limits can be combined to control the crawler:
 
 ```rust,no_run
-use std::path::Path;
-use std::time::Duration;
-use spatie_crawler::{CrawlEvent, Crawler, FinishReason, SqliteStore};
+use spatie_crawler::{Crawler, SqliteStore};
+use std::sync::Arc;
 
-async fn run_batch(database: &Path) -> Result<FinishReason, Box<dyn std::error::Error>> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let queue = Arc::new(SqliteStore::open("crawl.sqlite")?);
+
+    // Crawls 5 URLs and ends.
     let mut crawl = Crawler::builder("https://example.com")?
-        .store(SqliteStore::open(database)?)
-        .max_pages(5)
+        .shared_store(queue.clone())
         .max_pages_total(10)
-        .time_limit(Duration::from_secs(30))
-        .time_limit_total(Duration::from_secs(60))
+        .max_pages(5)
         .build()?
         .crawl();
+    while crawl.next().await.is_some() {}
 
-    let mut reason = FinishReason::Completed;
-    while let Some(event) = crawl.next().await {
-        if let CrawlEvent::Finished {
-            reason: finished,
-            error,
-            ..
-        } = event
-        {
-            if let Some(error) = error {
-                return Err(error.into());
-            }
-            reason = finished;
-        }
-    }
-    Ok(reason)
+    // Crawls the next 5 URLs and ends.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
+        .max_pages_total(10)
+        .max_pages(5)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+
+    // Doesn't crawl further as the total limit is reached.
+    let mut crawl = Crawler::builder("https://example.com")?
+        .shared_store(queue.clone())
+        .max_pages_total(10)
+        .max_pages(5)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-Reopening the same database resumes remaining work. Keep the same seed and apply the desired configuration on each invocation. See [checkpoint guarantees](../advanced-usage/crawling-across-requests.md#checkpoint-guarantees) before running batches against the same store.
+These comments assume a fresh checkpoint and enough discoverable URLs. Reopening the same database resumes remaining work and retains its budgets. Keep the same seed and apply the desired configuration on each invocation. Never run crawls concurrently against the same shared store. See [checkpoint guarantees](../advanced-usage/crawling-across-requests.md#checkpoint-guarantees) before running batches against the same store.

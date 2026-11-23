@@ -3,30 +3,40 @@ title: Respecting robots.txt
 weight: 6
 ---
 
-By default, the crawler will respect robots data from robots.txt files, meta tags, and response headers. Robots.txt matching uses the `texting_robots` crate and the configured user agent.
+By default, the crawler will respect robots data from `robots.txt` files, meta tags, and response headers. More information on the spec can be found at [robotstxt.org](http://www.robotstxt.org/).
+
+Parsing robots.txt data is done by the `texting_robots` crate, using the configured user agent.
 
 ## Ignoring robots rules
 
-You can disable robots enforcement using `respect_robots(false)`.
+You can disable robots.txt and document-level robots checks using the `respect_robots` method, passing `false`.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn robots_disabled() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .respect_robots(false)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-You can re-enable robots checking after disabling it using `respect_robots(true)`. Builder methods consume the builder, so retain the returned value when changing it later.
+You can re-enable robots checking after disabling it using the `respect_robots` method, passing `true`. Builder methods consume the builder, so retain the returned value when changing it later.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn robots_reenabled() -> spatie_crawler::Result<Crawler> {
-    let builder = Crawler::builder("https://example.com")?.respect_robots(false);
-    builder.respect_robots(true).build()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let crawler =
+        Crawler::builder("https://example.com")?.respect_robots(false);
+
+    // later...
+    let crawler = crawler.respect_robots(true);
+    Ok(())
 }
 ```
 
@@ -34,39 +44,59 @@ Disabling robots enforcement disables robots.txt access decisions and document-l
 
 ## Accepting nofollow links
 
-By default, the crawler will reject all links containing `rel="nofollow"`. You can disable this check using `follow_nofollow(true)` on the extractor.
+By default, the crawler will reject all links containing `rel="nofollow"`. You can disable this check using the `follow_nofollow` method on the extractor, passing `true`.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HtmlExtractor};
 
-fn include_nofollow_links() -> spatie_crawler::Result<Crawler> {
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let extractor = HtmlExtractor::default().follow_nofollow(true);
-    Crawler::builder("https://example.com")?
+    let mut crawl = Crawler::builder("https://example.com")?
         .extractor(extractor)
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-You can re-enable nofollow rejection using `follow_nofollow(false)`. This only affects link-level extraction. With robots enabled, a page's meta robots or `X-Robots-Tag` nofollow directive still prevents scheduling its discoveries, even when `follow_nofollow(true)` is set.
+You can re-enable nofollow rejection using the `follow_nofollow` method, passing `false`. This only affects link-level extraction. With robots enabled, a page's meta robots or `X-Robots-Tag` nofollow directive still prevents scheduling its discoveries, even when `follow_nofollow(true)` is set.
+
+```rust,no_run
+use spatie_crawler::HtmlExtractor;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let extractor = HtmlExtractor::default().follow_nofollow(true);
+
+    // later...
+    let extractor = extractor.follow_nofollow(false);
+    Ok(())
+}
+```
 
 ## Custom user agent
 
-The [user agent](configuring-requests.md#user-agent) is also used when checking robots.txt rules. When you set a custom user agent, rules specific to that agent will be respected. For example, if robots.txt contains:
+The [user agent](/docs/rust-crawler/v1/configuring-the-crawler/configuring-requests#user-agent) is also used when checking robots.txt rules. When you set a custom user agent, robots.txt rules specific to that agent will be respected. For example, if your robots.txt contains:
 
 ```txt
 User-agent: my-agent
 Disallow: /
 ```
 
-The crawler using `my-agent` will not crawl any pages on the site.
+The crawler (when using `my-agent` as user agent) will not crawl any pages on the site.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn named_robot() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
         .user_agent("my-agent")
-        .build()
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 

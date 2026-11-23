@@ -5,15 +5,19 @@ weight: 1
 
 ## Concurrency
 
-To improve the speed of the crawl, the package concurrently processes 10 URLs by default. You can change this number using the `concurrency` method.
+To improve the speed of the crawl, the package concurrently crawls 10 URLs by default. You can change this number using the `concurrency` method.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn sequential_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .concurrency(1)
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .concurrency(1) // crawl URLs one by one
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -27,16 +31,20 @@ These bounds are not a global memory ceiling. Concurrent response bodies, parsed
 
 ## Request delay
 
-By default, there is no delay between requests. In some cases you might get rate limited when crawling too aggressively. You can add a pause between request starts using the `delay` method. It accepts a `Duration` and applies per origin, not across the whole crawl.
+By default, there is no delay between requests. In some cases you might get rate limited when crawling too aggressively. You can add a pause between every request start on the same origin using the `delay` method. The value is expressed as a `Duration`.
 
 ```rust,no_run
-use std::time::Duration;
 use spatie_crawler::Crawler;
+use std::time::Duration;
 
-fn paced_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .delay(Duration::from_millis(150))
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .delay(Duration::from_millis(150)) // wait 150ms between request starts
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -46,31 +54,35 @@ With robots enabled, `Crawl-delay` can increase the fixed interval. A shorter ex
 
 ## Throttling
 
-For more control over request pacing, you can use a throttle. A throttle implements `Throttle` and runs in addition to `delay` and robots `Crawl-delay`; it does not replace them.
+For more control over request pacing, you can use a throttle. A throttle is a type that implements `Throttle`. When a throttle is set, it runs in addition to the `delay` method and robots `Crawl-delay`; it does not replace them.
+
+### Fixed delay
+
+There is no separate `FixedDelayThrottle` type. Use `delay(Duration::from_millis(150))`, as shown above, for a fixed delay.
 
 ### Adaptive throttle
 
 The `AdaptiveThrottle` adjusts the delay based on how fast the server responds. When the server is slow, the crawler backs off. When it speeds up, the delay decreases. You can configure minimum and maximum bounds.
 
 ```rust,no_run
-use std::time::Duration;
 use spatie_crawler::{AdaptiveThrottle, Crawler};
+use std::time::Duration;
 
-fn adaptive_crawler() -> spatie_crawler::Result<Crawler> {
-    let throttle = AdaptiveThrottle::new(
-        Duration::from_millis(50),
-        Duration::from_secs(5),
-    )?
-    .with_origin_capacity(512)?;
-
-    Crawler::builder("https://example.com")?
-        .delay(Duration::from_millis(100))
-        .throttle(throttle)
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .throttle(AdaptiveThrottle::new(
+            Duration::from_millis(50),
+            Duration::from_millis(5000),
+        )?)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
-`AdaptiveThrottle::default()` uses bounds of 50 ms and 5 seconds. Normal observations update the delay to `(current delay + fetch latency) / 2`, clamped to those bounds. HTTP 429 and 5xx responses double the delay instead, with a minimum of 1 ms before clamping. Observations include failed fetches and retries, but not rendering or extraction time.
+The delay is calculated as an exponential moving average: `(current delay + latency) / 2`, clamped to the configured bounds. HTTP 429 and 5xx responses double the delay instead, with a minimum of 1 ms before clamping. `AdaptiveThrottle::default()` uses bounds of 50 ms and 5 seconds. Observations include failed fetches and retries, but not rendering or extraction time.
 
 Starts are coordinated per origin, including an initial delay. New observations affect the next wait. By default, 1024 origins have dedicated pacing state; extra origins share a lane. `with_origin_capacity` changes this positive capacity. Invalid delay bounds are rejected.
 
@@ -78,43 +90,48 @@ The crawler separately limits scheduled origins with `max_origins(1024)`. Exceed
 
 ### Custom throttle
 
-You can create your own throttle by implementing `Throttle`. Add `async-trait = "0.1"` and `url = "2"` to your application's dependencies for this example. Do not use blocking thread sleeps in `wait`.
+You can create your own throttle by implementing the `Throttle` trait. Add `async-trait = "0.1"` and `url = "2"` to your application's dependencies for this example. Do not use blocking thread sleeps in `wait`.
 
 ```rust,no_run
-use std::time::Duration;
 use async_trait::async_trait;
-use spatie_crawler::{Crawler, Throttle};
+use spatie_crawler::Throttle;
+use std::time::Duration;
 use url::Url;
 
-struct ExtraPause(Duration);
+struct MyThrottle;
 
 #[async_trait]
-impl Throttle for ExtraPause {
+impl Throttle for MyThrottle {
     async fn wait(&self, _url: &Url) {
-        tokio::time::sleep(self.0).await;
+        // Called before each request attempt. Pause asynchronously here.
     }
 
-    fn observe(&self, _url: &Url, _status: Option<u16>, _elapsed: Duration) {}
+    fn observe(&self, _url: &Url, _status: Option<u16>, _elapsed: Duration) {
+        // Called with the fetch time of each response or failed attempt.
+    }
 }
 
-fn custom_pacing() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .throttle(ExtraPause(Duration::from_millis(150)))
-        .build()
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    Ok(())
 }
 ```
 
-This simple implementation pauses each job independently. Unlike `AdaptiveThrottle`, it does not coordinate start times across concurrent jobs.
+Unlike `AdaptiveThrottle`, a custom throttle must coordinate concurrent jobs itself if it needs to space their start times.
 
 ## Default scheme
 
-By default, URLs without a scheme are prefixed with `https`. You can change this using `builder_with_scheme`.
+By default, URLs without a scheme are prefixed with `https`. You can change this using the `builder_with_scheme` method.
 
 ```rust,no_run
 use spatie_crawler::Crawler;
 
-fn http_crawler() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder_with_scheme("example.com", "http")?.build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder_with_scheme("example.com", "http")?
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 

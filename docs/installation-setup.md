@@ -15,7 +15,7 @@ spatie-crawler = "0.2.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-The Cargo package is `spatie-crawler`; Rust imports use `spatie_crawler`. No additional setup is needed for HTTP crawling. Examples that use `async-trait`, `url`, `reqwest` or `scraper` directly mention the extra dependency you'll need.
+The Cargo package is `spatie-crawler`; Rust imports use `spatie_crawler`. No additional setup is needed. Examples that use `async-trait`, `url`, `reqwest` or `scraper` directly mention the extra dependency you'll need.
 
 ## Install the CLI
 
@@ -37,7 +37,7 @@ rust-crawler map https://example.com
 
 ## Optional browser rendering
 
-If you want to crawl JavaScript rendered pages, you'll need a JavaScript renderer. The crawler ships with `NativeBrowserRenderer` and `CloudflareRenderer`. You can also create your own by implementing `Renderer`. See [JavaScript rendering](advanced-usage/rendering-javascript.md) for details.
+If you want to crawl JavaScript rendered pages, you'll need a JavaScript renderer. The crawler ships with two built-in renderers: `NativeBrowserRenderer` and `CloudflareRenderer`. You can also create your own by implementing `Renderer`. See [JavaScript rendering](advanced-usage/rendering-javascript.md) for details.
 
 ## Network access
 

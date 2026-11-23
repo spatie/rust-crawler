@@ -3,21 +3,27 @@ title: Custom crawl queue
 weight: 5
 ---
 
-When crawling a site, the crawler stores URLs to be crawled in a queue. By default, this queue is stored in memory using `MemoryStore`. For large sites or resumable crawls, you can use the built-in `SqliteStore` instead.
+When crawling a site, the crawler stores URLs to be crawled in a queue. By default, this queue is stored in memory using the built-in `MemoryStore`.
 
-You can write your own store by implementing `CrawlStore`. A store keeps queued URLs, deduplication keys, terminal outcomes and cumulative limits. Use only one active scheduler per store; see [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees).
+When a site is very large you may want to store that queue elsewhere, for example in a database. Use the built-in `SqliteStore` for on-disk or resumable crawls. You can write your own crawl queue by implementing the `spatie_crawler::CrawlStore` trait. Use only one active scheduler per store; see [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees).
 
 <a id="url-normalization"></a>
 
 ## URL normalization
 
-The built-in stores normalize URLs before using them as deduplication keys. Use `spatie_crawler::url_key` to apply the same rules in a custom store:
+The built-in `MemoryStore` normalizes URLs before using them as deduplication keys. `SqliteStore` uses the same rules. This means that `https://Example.com/page` and `https://example.com/page` are treated as the same URL, preventing redundant requests.
 
-- URL parsing normalizes scheme, host case and default ports.
-- The key removes URL fragments.
-- Trailing slashes, query ordering and empty query strings remain significant.
+The following normalizations are applied:
 
-The original `CrawlUrl` is preserved for requests and events. The first discovery determines parent URL, link text, depth and resource type; with concurrent crawling, this may not be the shortest path to a page. Keep terminal identities too, so rediscovery does not enqueue completed URLs again.
+- Lowercasing scheme and host
+- Removing default ports (`:80` for http, `:443` for https)
+- Stripping URL fragments
+
+Unlike the PHP queue, trailing slashes, query ordering and empty query strings remain significant.
+
+The original URL is preserved on the `CrawlUrl` object and used for HTTP requests and observer notifications. Only the internal deduplication key uses the normalized form.
+
+If you implement a custom crawl queue, consider applying similar normalizations to avoid crawling duplicate URLs. Use `spatie_crawler::url_key` to apply the built-in rules. The first discovery determines parent URL, link text, depth and resource type; with concurrent crawling, this may not be the shortest path to a page. Keep terminal identities too, so rediscovery does not enqueue completed URLs again.
 
 ## Required operations
 
@@ -35,7 +41,7 @@ The `CrawlStore` trait requires the following methods:
 | `record_attempt()` | Persist one URL-job attempt before its first fetch, not once per retry. |
 | `add_elapsed(duration)` | Add execution elapsed time to the persisted budget. |
 
-`Outcome`, `StoreCounts` and `StoreBudget` live in `spatie_crawler::store`. Outcomes are `Succeeded`, `Failed`, `Skipped` or `Mapped`. Counts describe state: discovered URLs equal queued, in-flight and terminal URLs combined. They are used for [progress reporting](../basic-usage/tracking-progress.md).
+`Outcome`, `StoreCounts` and `StoreBudget` live in `spatie_crawler::store`. Outcomes are `Succeeded`, `Failed`, `Skipped` or `Mapped`. Counts describe state: discovered URLs equal queued, in-flight and terminal URLs combined. The `counts()` method is used by the `Progress` object to report queue statistics. See [tracking progress](../basic-usage/tracking-progress.md) for details.
 
 ## Implementing an adapter
 
@@ -43,17 +49,17 @@ This example delegates to `MemoryStore`. Replace those calls with your own stora
 
 ```rust,no_run
 use async_trait::async_trait;
-use spatie_crawler::{CrawlStore, CrawlUrl, Crawler, MemoryStore};
 use spatie_crawler::store::{Outcome, StoreBudget, StoreCounts};
+use spatie_crawler::{CrawlStore, CrawlUrl, Crawler, MemoryStore};
 use std::time::Duration;
 
 #[derive(Default)]
-struct ApplicationStore {
+struct MyCustomQueue {
     inner: MemoryStore,
 }
 
 #[async_trait]
-impl CrawlStore for ApplicationStore {
+impl CrawlStore for MyCustomQueue {
     async fn initialize(&self, seed: &str) -> spatie_crawler::Result<()> {
         self.inner.initialize(seed).await
     }
@@ -91,15 +97,22 @@ impl CrawlStore for ApplicationStore {
         self.inner.record_attempt().await
     }
 
-    async fn add_elapsed(&self, elapsed: Duration) -> spatie_crawler::Result<()> {
+    async fn add_elapsed(
+        &self,
+        elapsed: Duration,
+    ) -> spatie_crawler::Result<()> {
         self.inner.add_elapsed(elapsed).await
     }
 }
 
-fn crawler_with_store() -> spatie_crawler::Result<Crawler> {
-    Crawler::builder("https://example.com")?
-        .store(ApplicationStore::default())
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .store(MyCustomQueue::default())
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 

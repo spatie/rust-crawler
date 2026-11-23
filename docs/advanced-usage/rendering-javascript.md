@@ -3,43 +3,51 @@ title: JavaScript rendering
 weight: 1
 ---
 
-By default, the crawler will not execute JavaScript. You can enable JavaScript rendering by passing a renderer to `renderer()`.
+By default, the crawler will not execute JavaScript. You can enable JavaScript rendering using the `renderer` method.
+
+```rust,no_run
+use spatie_crawler::{Crawler, NativeBrowserRenderer};
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .renderer(NativeBrowserRenderer::trusted_network(2)?)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
+}
+```
 
 ## Configuring Chrome or Chromium
 
 `NativeBrowserRenderer` requires Chrome or Chromium to be installed. No PHP or Node runtime is needed. Only use it in a trusted or network-isolated environment; read [browser safety](#browser-safety) before enabling it.
 
 ```rust,no_run
-use spatie_crawler::{Crawler, NativeBrowserRenderer, RenderMode, RenderOptions};
+use spatie_crawler::{Crawler, NativeBrowserRenderer, RenderOptions};
 use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = NativeBrowserRenderer::trusted_network(2)?
-        .options(RenderOptions {
-            wait_for_selector: Some("main a".into()),
-            wait_for_expression: Some("window.appReady === true".into()),
+    let renderer =
+        NativeBrowserRenderer::trusted_network(2)?.options(RenderOptions {
             wait_after_load: Duration::from_millis(100),
             ..RenderOptions::default()
         });
 
     let mut crawl = Crawler::builder("https://example.com")?
         .renderer(renderer)
-        .render_mode(RenderMode::Always)
-        .max_pages(20)
         .build()?
         .crawl();
 
-    while let Some(event) = crawl.next().await {
-        println!("{event:?}");
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
 
 Set `CHROME_PATH` or call `.executable("/path/to/chromium")` to select an executable. Otherwise the renderer searches common Chromium names on `PATH`. The positive argument to `trusted_network` limits concurrent browser contexts, separately from crawler concurrency. One browser process is reused, with a fresh incognito context per render; cookies and local storage do not carry between pages.
 
-Rendering waits for `DOMContentLoaded`, then the selector, expression and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. Only use trusted application code for these script options.
+You can also set `wait_for_selector` and `wait_for_expression` in `RenderOptions`. Rendering waits for `DOMContentLoaded`, then the selector, expression and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. Only use trusted application code for these script options.
 
 ## Choosing when to render
 
@@ -50,10 +58,10 @@ Rendering gets a separate `request_timeout` deadline after fetching. The crawler
 
 ## Using Cloudflare Browser Rendering
 
-The `CloudflareRenderer` uses a Cloudflare Browser Rendering `/content` endpoint or compatible gateway to render JavaScript. Pass the full endpoint URL and load the token from your application's secrets:
+The `CloudflareRenderer` uses a Cloudflare Browser Rendering endpoint to render JavaScript. It sends a POST request with the URL and expects a JSON response containing a `content` field with the rendered HTML. Pass the full `/content` endpoint URL or a compatible gateway, and load the token from your application's secrets:
 
 ```rust,no_run
-use spatie_crawler::{CloudflareRenderer, Crawler, RenderMode};
+use spatie_crawler::{CloudflareRenderer, Crawler};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -62,43 +70,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let renderer = CloudflareRenderer::new(endpoint, token)?;
     let mut crawl = Crawler::builder("https://example.com")?
         .renderer(renderer)
-        .render_mode(RenderMode::Always)
-        .max_pages(20)
         .build()?
         .crawl();
 
-    while let Some(event) = crawl.next().await {
-        println!("{event:?}");
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
 
-The request contains `url`, `setExtraHTTPHeaders` and `gotoOptions.timeout`. The adapter accepts HTML in `content`, a string `result` or `result.content`, and checks a returned final URL when present. Endpoint redirects are refused. The rendering service must provide its own network isolation; see [browser safety](#browser-safety).
+The request contains `url`, `setExtraHTTPHeaders` and `gotoOptions.timeout`. The adapter also accepts HTML in a string `result` or `result.content`, and checks a returned final URL when present. Endpoint redirects are refused. The rendering service must provide its own network isolation; see [browser safety](#browser-safety).
 
 ## Custom renderers
 
-You can create your own JavaScript renderer by implementing `Renderer`. Add `async-trait = "0.1"` to your dependencies. This example accepts an application-supplied async function that returns rendered HTML:
+You can create your own JavaScript renderer by implementing `Renderer`. Add `async-trait = "0.1"` to your dependencies. This example returns fixed HTML; replace it with the rendered HTML from your browser or rendering service:
 
 ```rust,no_run
 use async_trait::async_trait;
 use spatie_crawler::{Crawler, FetchRequest, FetchResponse, Renderer};
-use std::future::Future;
 
-struct ApplicationRenderer<F>(F);
+struct MyRenderer;
 
 #[async_trait]
-impl<F, Fut> Renderer for ApplicationRenderer<F>
-where
-    F: Fn(FetchRequest) -> Fut + Send + Sync,
-    Fut: Future<Output = spatie_crawler::Result<String>> + Send,
-{
+impl Renderer for MyRenderer {
     async fn render(
         &self,
-        request: FetchRequest,
+        _request: FetchRequest,
         mut response: FetchResponse,
     ) -> spatie_crawler::Result<FetchResponse> {
-        let html = (self.0)(request).await?;
+        let html = "<html><body>Rendered page</body></html>";
         response.body = html.into();
         response.headers.remove("content-length");
         response.headers.remove("content-encoding");
@@ -107,14 +106,14 @@ where
     }
 }
 
-fn crawler_with_renderer<F, Fut>(render_html: F) -> spatie_crawler::Result<Crawler>
-where
-    F: Fn(FetchRequest) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = spatie_crawler::Result<String>> + Send,
-{
-    Crawler::builder("https://example.com")?
-        .renderer(ApplicationRenderer(render_html))
-        .build()
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .renderer(MyRenderer)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
 }
 ```
 
@@ -122,7 +121,21 @@ A custom renderer manages its browser or service lifecycle. Honor the request's 
 
 ## Disabling JavaScript execution
 
-If you've registered a renderer but want to disable it, set `.render_mode(RenderMode::Never)` on the builder. Without a registered renderer, no mode executes JavaScript.
+If you've enabled JavaScript rendering but want to disable it later in a chain:
+
+```rust,no_run
+use spatie_crawler::{Crawler, NativeBrowserRenderer, RenderMode};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let crawler = Crawler::builder("https://example.com")?
+        .renderer(NativeBrowserRenderer::trusted_network(2)?);
+
+    let crawler = crawler.render_mode(RenderMode::Never).build()?;
+    Ok(())
+}
+```
+
+Without a registered renderer, no mode executes JavaScript.
 
 <a id="browser-safety"></a>
 

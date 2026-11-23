@@ -3,47 +3,37 @@ title: Custom request handlers
 weight: 3
 ---
 
-You can customize how pages and errors are processed by implementing `CrawlHandler`. Its `page` and `failed` methods run before the result is completed and emitted to the event stream.
+The crawler uses a `CrawlHandler` to process successful and failed requests. You can replace this with your own implementation to customize how responses and errors are processed. Its `page` and `failed` methods run before the result is completed and emitted to the event stream.
 
-## Custom page handler
+## Custom fulfilled handler
 
-Create a type that implements `CrawlHandler`. Add `async-trait = "0.1"` to your dependencies:
+Create a type that implements `CrawlHandler`. Then pass it to the crawler. Add `async-trait = "0.1"` to your dependencies:
 
 ```rust,no_run
 use async_trait::async_trait;
-use spatie_crawler::{CrawlFailure, CrawlHandler, Crawler, Page, PageAction};
+use spatie_crawler::{CrawlHandler, Crawler, Page, PageAction};
 
-struct ApplicationHandler;
+struct MyFulfilledHandler;
 
 #[async_trait]
-impl CrawlHandler for ApplicationHandler {
-    async fn page(&self, page: &mut Page) -> spatie_crawler::Result<PageAction> {
-        if page.url.path().starts_with("/preview/") {
-            return Ok(PageAction::Skip("preview page".into()));
-        }
-        if page.url.path() == "/stop-here" {
-            return Ok(PageAction::Stop);
-        }
-        page.document.links.retain(|link| link.url.path() != "/logout");
+impl CrawlHandler for MyFulfilledHandler {
+    async fn page(
+        &self,
+        _response: &mut Page,
+    ) -> spatie_crawler::Result<PageAction> {
+        // Your custom logic here.
         Ok(PageAction::Continue)
-    }
-
-    async fn failed(&self, failure: &mut CrawlFailure) -> spatie_crawler::Result<()> {
-        eprintln!("{}: {}", failure.url.url, failure.error);
-        Ok(())
     }
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut crawl = Crawler::builder("https://example.com")?
-        .handler(ApplicationHandler)
+        .handler(MyFulfilledHandler)
         .build()?
         .crawl();
 
-    while let Some(event) = crawl.next().await {
-        println!("{event:?}");
-    }
+    while crawl.next().await.is_some() {}
     Ok(())
 }
 ```
@@ -58,9 +48,39 @@ Return one of these actions:
 
 ## Custom failed handler
 
-The `failed` method receives a mutable `CrawlFailure`. You can change error details before the `Failed` event is emitted, but cannot turn it into a successful page or request another retry. Use `failure.kind` to distinguish timeouts, connection errors and other [failure types](../basic-usage/handling-crawl-responses.md#http-and-transport-failures).
+Create a type that implements the `failed` method, then pass it to the crawler:
+
+```rust,no_run
+use async_trait::async_trait;
+use spatie_crawler::{CrawlFailure, CrawlHandler, Crawler};
+
+struct MyFailedHandler;
+
+#[async_trait]
+impl CrawlHandler for MyFailedHandler {
+    async fn failed(
+        &self,
+        _failure: &mut CrawlFailure,
+    ) -> spatie_crawler::Result<()> {
+        // Your custom logic here.
+        Ok(())
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let mut crawl = Crawler::builder("https://example.com")?
+        .handler(MyFailedHandler)
+        .build()?
+        .crawl();
+    while crawl.next().await.is_some() {}
+    Ok(())
+}
+```
 
 An error returned by `page` becomes a page failure without invoking `failed` again. An error returned by `failed` stops the crawl with an error.
+
+The `failed` method receives a mutable `CrawlFailure`. You can change error details before the `Failed` event is emitted, but cannot turn it into a successful page or request another retry. Use `failure.kind` to distinguish timeouts, connection errors and other [failure types](../basic-usage/handling-crawl-responses.md#http-and-transport-failures).
 
 ## Middleware and hooks
 
