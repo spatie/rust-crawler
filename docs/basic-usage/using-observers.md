@@ -3,70 +3,70 @@ title: Using observers
 weight: 3
 ---
 
-You can use closure callbacks to log crawl results or update metrics. Register an observer with `on_event`:
+For more structured crawl handling, you can register observers using `on_event` closures:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut crawl = Crawler::builder("https://example.com")?
-        .on_will_crawl(|url| println!("Fetching {}", url.url))
-        .on_event(|event| match event {
-            CrawlEvent::Page { page, progress } => {
-                println!(
-                    "{}: {} ({} succeeded)",
-                    page.url, page.status, progress.succeeded
-                );
-            }
-            CrawlEvent::Failed { url, error, .. } => {
-                eprintln!("{}: {error}", url.url)
-            }
-            CrawlEvent::Finished { reason, .. } => {
-                println!("Finished: {reason:?}")
-            }
-            _ => {}
-        })
-        .build()?
-        .crawl();
-    while crawl.next().await.is_some() {}
-    Ok(())
-}
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut crawl = Crawler::builder("https://example.com")?
+    .on_will_crawl(|url| println!("Fetching {}", url.url))
+    .on_event(|event| match event {
+        CrawlEvent::Page { page, progress } => {
+            println!(
+                "{}: {} ({} succeeded)",
+                page.url, page.status, progress.succeeded
+            );
+        }
+        CrawlEvent::Failed { url, error, .. } => {
+            eprintln!("{}: {error}", url.url)
+        }
+        CrawlEvent::Finished { reason, .. } => {
+            println!("Finished: {reason:?}")
+        }
+        _ => {}
+    })
+    .build()?
+    .crawl();
+# while crawl.next().await.is_some() {}
+# Ok(())
+# }
 ```
 
-For successful crawls, the callback receives a `Progress` object with live crawl statistics and a `Page` that provides access to `discovered.found_on`, `discovered.link_text`, `discovered.resource_type`, and other response data. See [tracking progress](tracking-progress.md) for more on `Progress`.
+The `Page` event contains a `Progress` object with live crawl statistics and a `Page` that provides access to `found_on`, `link_text`, `resource_type`, and other response data. URL metadata lives on `page.discovered`. See [tracking progress](tracking-progress.md) for more on `Progress`.
 
-Failed events also include `url.found_on`, `url.link_text`, and `url.resource_type`. Their optional `response` provides transfer timing data for HTTP failures. See [crawl responses](handling-crawl-responses.md). `on_will_crawl` runs once before a URL's first fetch, not before each retry.
+The `Failed` event also includes `found_on`, `link_text`, and `resource_type` metadata since there is no `Page` available for failed requests. These fields live on `url`. See [crawl responses](handling-crawl-responses.md) for the optional HTTP response.
 
 ## Using multiple observers
 
-You can add multiple observers. They will all be notified of every crawl event. Chain separate `on_event` calls:
+You can add multiple observers. They will all be notified of every crawl event. You can also chain separate `on_event` calls:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut crawl = Crawler::builder("https://example.com")?
-        .on_event(|event| {
-            if let CrawlEvent::Page { page, .. } = event {
-                println!("{}: {}", page.url, page.status);
-            }
-        })
-        .on_event(|event| {
-            if let CrawlEvent::Page { progress, .. } = event {
-                println!("{} pages crawled", progress.succeeded);
-            }
-        })
-        .build()?
-        .crawl();
-    while crawl.next().await.is_some() {}
-    Ok(())
-}
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut crawl = Crawler::builder("https://example.com")?
+    .on_event(|event| {
+        if let CrawlEvent::Page { page, .. } = event {
+            println!("{}: {}", page.url, page.status);
+        }
+    })
+    .on_event(|event| {
+        if let CrawlEvent::Page { progress, .. } = event {
+            println!("{} pages crawled", progress.succeeded);
+        }
+    })
+    .build()?
+    .crawl();
+# while crawl.next().await.is_some() {}
+# Ok(())
+# }
 ```
 
-They will all be called in the order they were added, before the event enters the stream. Rust uses closures rather than PHP observer subclasses. Use a `move` closure and `Arc` when sharing application state; callbacks must be `Send + Sync + 'static`.
+They will all be called in the order they were added. Callbacks run before events enter the stream. Rust uses closures rather than PHP observer subclasses.
 
 ## Async work
 
-Keep callbacks short: blocking or slow work delays the crawl and cancellation. Use the [async event stream](starting-your-first-crawl.md) for database writes and file output. To modify pages before they are completed, use a [custom request handler](../advanced-usage/custom-request-handlers.md).
+Use the [async event stream](starting-your-first-crawl.md) for slow or asynchronous work; callbacks are synchronous. See [Rust observer details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#using-observers) for callback requirements and request handlers.
