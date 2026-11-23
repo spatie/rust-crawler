@@ -2,6 +2,6 @@
 title: About us
 ---
 
-[Spatie](https://spatie.be) is based in Antwerp, Belgium. We build web applications and maintain [open source packages](https://spatie.be/open-source).
+[Spatie](https://spatie.be) is a webdesign agency based in Antwerp, Belgium.
 
-This crawler is a standalone Rust project inspired by the customization options in our [PHP crawler](https://github.com/spatie/crawler).
+Open source software is used in all projects we deliver. Laravel, Nginx, Ubuntu are just a few of the free pieces of software we use every single day. For this, we are very grateful. When we feel we have solved a problem in a way that can help other developers, we release our code as open source software [on GitHub](https://spatie.be/open-source).

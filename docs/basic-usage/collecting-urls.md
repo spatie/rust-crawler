@@ -3,7 +3,7 @@ title: Collecting URLs
 weight: 4
 ---
 
-Consume `Page` events to collect URLs that were fetched successfully. There is no separate blocking `foundUrls()` method.
+The most common use case is to collect all URLs on a site. You can collect successfully crawled URLs from `Page` events:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, CrawlUrl, Crawler};
@@ -27,9 +27,9 @@ async fn collect_urls() -> Result<Vec<CrawlUrl>, Box<dyn std::error::Error>> {
 }
 ```
 
-This retains URL metadata, not page bodies. Each `CrawlUrl` contains `url`, `found_on`, `link_text`, `depth` and `resource_type`. To retain status codes or redirect destinations, collect those fields from the page as well. Handle `Failed` separately if you need an inventory including broken URLs.
+This returns a vector of `CrawlUrl` objects. Each `CrawlUrl` contains `url`, `found_on`, `link_text`, `depth` and `resource_type`. Collect `page.status` and `page.final_url` too if you need them. Handle `Failed` separately to include broken URLs.
 
-Deduplication uses the URL without its fragment. Query ordering and trailing slashes remain significant. The first discovery determines provenance and resource type; concurrency means it need not be the shortest path to a page.
+Any observers you've registered will still be called alongside URL collection. For images and other asset types, see [extracting resources](../configuring-the-crawler/extracting-resources.md). See [URL normalization](../advanced-usage/using-a-custom-crawl-queue.md#url-normalization) for deduplication rules.
 
 ## Map without downloading every page
 
@@ -67,5 +67,3 @@ The CLI equivalents are `rust-crawler map https://example.com` and `rust-crawler
 ## Batch roots
 
 Use `.seed_urls(["/about", "/contact"]).max_depth(0)` to fetch the primary seed and additional roots without following links. Relative roots resolve against the primary seed and still obey its scope. Use `.allow_external_links(true)` explicitly for roots on unrelated hosts.
-
-For images and other asset types, see [extracting resources](../configuring-the-crawler/extracting-resources.md).

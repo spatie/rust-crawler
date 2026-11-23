@@ -3,19 +3,23 @@ title: Custom crawl queue
 weight: 5
 ---
 
-Rust's `CrawlStore` owns the frontier, deduplication set, terminal outcomes, and cumulative budgets. `MemoryStore` is the default; `SqliteStore` adds disk-backed checkpoints. A custom store replaces the whole contract, not just a pending-URL queue.
+When crawling a site, the crawler stores URLs to be crawled in a queue. By default, this queue is stored in memory using `MemoryStore`. For large sites or resumable crawls, you can use the built-in `SqliteStore` instead.
 
-All stores are `Send + Sync`. One store represents one crawl and may have only one active scheduler. `shared_store` allows application code to inspect counts or enqueue roots, not multiple schedulers to process one store concurrently.
+You can write your own store by implementing `CrawlStore`. A store keeps queued URLs, deduplication keys, terminal outcomes and cumulative limits. Use only one active scheduler per store; see [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees).
 
-## URL identity
+## URL normalization
 
-Use `spatie_crawler::url_key` for the built-in identity rules. It removes fragments from an already parsed `url::Url`. URL parsing normalizes host case and default ports. Unlike PHP's queue normalization, trailing slashes and query order remain significant, because servers can assign them different meanings.
+The built-in stores normalize URLs before using them as deduplication keys. Use `spatie_crawler::url_key` to apply the same rules in a custom store:
 
-Keep the original `CrawlUrl` for fetching and discovery provenance; do not replace it with the deduplication key. Deduplication keeps the first discovery, including parent URL, link text, depth, and resource type. Retain terminal identities so rediscovery does not enqueue them again.
+- URL parsing normalizes scheme, host case and default ports.
+- The key removes URL fragments.
+- Trailing slashes, query ordering and empty query strings remain significant.
+
+The original `CrawlUrl` is preserved for requests and events. The first discovery determines parent URL, link text, depth and resource type; with concurrent crawling, this may not be the shortest path to a page. Keep terminal identities too, so rediscovery does not enqueue completed URLs again.
 
 ## Required operations
 
-Implement every method on `CrawlStore`:
+The `CrawlStore` trait requires the following methods:
 
 | Method | Contract |
 | --- | --- |
@@ -29,11 +33,11 @@ Implement every method on `CrawlStore`:
 | `record_attempt()` | Persist one URL-job attempt before its first fetch, not once per retry. |
 | `add_elapsed(duration)` | Add execution elapsed time to the persisted budget. |
 
-`Outcome` is `Succeeded`, `Failed`, `Skipped`, or `Mapped`. It lives in `spatie_crawler::store`, along with `StoreCounts` and `StoreBudget`. Counts must track state transitions, not just the number of method calls. `discovered` includes every stored identity, so it equals queued plus in-flight plus all terminal counts.
+`Outcome`, `StoreCounts` and `StoreBudget` live in `spatie_crawler::store`. Outcomes are `Succeeded`, `Failed`, `Skipped` or `Mapped`. Counts describe state: discovered URLs equal queued, in-flight and terminal URLs combined. They are used for [progress reporting](../basic-usage/tracking-progress.md).
 
 ## Implementing an adapter
 
-This adapter delegates to the memory store to show all method signatures. Replace the backing operations with your storage engine's atomic operations before relying on it for persistence. Add `async-trait = "0.1"` when implementing the trait in another crate.
+This example delegates to `MemoryStore`. Replace those calls with your own storage operations to persist the queue. Add `async-trait = "0.1"` to your dependencies:
 
 ```rust,no_run
 use async_trait::async_trait;
@@ -99,14 +103,12 @@ fn crawler_with_store() -> spatie_crawler::Result<Crawler> {
 
 ## Durability and cancellation
 
-For a persistent backend, completion and discovery insertion must share one transaction. Otherwise a crash can leave a completed parent with lost children, or children committed without their parent's completion. Claims, deduplication, counts, and budget updates also need atomic backend operations.
+Completion and discovery insertion must share one transaction, so a crash cannot save the parent without its children. Claims, deduplication, counts and budget updates also need atomic operations.
 
-Cancellation can drop a store future while backend work is still running. Account for operations that may commit even if their caller no longer receives a result. The SQLite implementation runs blocking work on Tokio's blocking pool and serializes operations through its connection. A custom backend must not let late claim/completion writes race with recovery. Enforce exclusive ownership for the full scheduler lifetime and order recovery after prior writes.
+Cancellation can drop a store future while backend work is still running. Prevent late writes from racing with recovery: keep exclusive scheduler ownership and finish prior writes before recovery runs. The built-in SQLite store serializes blocking work through its connection.
 
-The scheduler calls recovery at startup and during cleanup. Attempts already recorded must survive recovery. Elapsed time is added during cleanup, so an abrupt crash can lose time from the interrupted execution. See [crawling across requests](crawling-across-requests.md) for leases and budgets.
-
-Store durability does not imply exactly-once output. Completion commits before event emission, and `complete` receives discoveries and an outcome, not the page body. A custom store cannot archive emitted pages merely by implementing this method. An output protocol that needs atomic result storage must be designed separately.
+Recovery runs at startup and during cleanup. Preserve recorded attempts and terminal URLs. Follow the [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees) for recovery, elapsed-time accounting and output delivery. `complete` receives discoveries and an outcome, not the page body.
 
 ## Testing a store
 
-Exercise duplicate enqueueing before and after completion, invalid completions, all terminal outcomes, recovery of in-flight claims, accurate counts, and attempt/time budgets. Reopen persistent storage after an interrupted claim and verify it can be claimed again. Verify that a different seed is refused and that your application prevents concurrent schedulers. SQLite rejects a second open, but an already shared store instance does not enforce scheduler ownership. The crate's `tests/storage.rs` applies the shared state-transition contract to both built-in stores.
+Test duplicate URLs, invalid completions, all terminal outcomes, recovery, counts and cumulative limits. Reopen persistent storage after an interrupted claim and check that it can be claimed again. Reject different seeds and prevent concurrent schedulers. The repository's `tests/storage.rs` exercises these operations on both built-in stores.

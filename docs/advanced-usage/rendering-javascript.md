@@ -3,11 +3,11 @@ title: JavaScript rendering
 weight: 1
 ---
 
-The default HTTP fetcher does not execute JavaScript. Register a `Renderer` to render a fetched response before extraction. No PHP or Node runtime is needed, but native rendering requires a separately installed Chrome or Chromium executable.
+By default, the crawler will not execute JavaScript. You can enable JavaScript rendering by passing a renderer to `renderer()`.
 
-## Using Chrome or Chromium
+## Configuring Chrome or Chromium
 
-`NativeBrowserRenderer::trusted_network` makes the browser's network access an explicit choice. It reuses one Chromium process and creates a fresh incognito context for each render. Cookies and local storage do not carry between pages.
+`NativeBrowserRenderer` requires Chrome or Chromium to be installed. No PHP or Node runtime is needed. Only use it in a trusted or network-isolated environment; read [browser safety](#browser-safety) before enabling it.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, NativeBrowserRenderer, RenderMode, RenderOptions};
@@ -37,25 +37,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Set `CHROME_PATH` or call `.executable("/path/to/chromium")` on the renderer to select an executable. Otherwise it searches common Chromium names on `PATH`. The positive argument to `trusted_network` bounds concurrent browser contexts, separately from the crawler's concurrency.
+Set `CHROME_PATH` or call `.executable("/path/to/chromium")` to select an executable. Otherwise the renderer searches common Chromium names on `PATH`. The positive argument to `trusted_network` limits concurrent browser contexts, separately from crawler concurrency. One browser process is reused, with a fresh incognito context per render; cookies and local storage do not carry between pages.
 
-Chromium's OS sandbox is enabled by default. Keep it enabled. `.chromium_sandbox(false)` is only for an already isolated environment whose kernel cannot provide Chromium's sandbox; it is not a general installation fix.
-
-**Native rendering is trusted-network-only.** Main-page navigation checks are not an SSRF firewall. Scripts, frames, workers, WebSockets, and subresources can reach the browser's host network. The HTTP fetcher's private-network guard does not protect those browser requests. Use OS/container network isolation before rendering untrusted sites. The HTML size limit bounds captured HTML, not browser RAM or subresource downloads.
-
-Rendering waits for `DOMContentLoaded`, then applies the selector wait, expression wait, and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. These script options must contain trusted application code. Request headers are forwarded by the native renderer only to the original request's origin.
+Rendering waits for `DOMContentLoaded`, then the selector, expression and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. Only use trusted application code for these script options.
 
 ## Choosing when to render
 
 - `RenderMode::Always` invokes the renderer for responses with an empty content type or a `text/html` content type. This is the default mode when a renderer is registered.
 - `RenderMode::Auto` uses a script/shell heuristic or HTTP challenge status to decide whether to render. It will miss some JavaScript-dependent pages.
-- `RenderMode::Never` bypasses rendering, even if a renderer is registered.
 
-Without a registered renderer, no mode executes JavaScript. Rendering has a separate deadline of `request_timeout` after fetching. The scheduler checks the returned body size and final URL policy before extraction. The built-in adapters retain the HTTP fetch's status and transfer statistics, so rendering an HTTP error does not turn it into a successful HTTP response.
+Rendering gets a separate `request_timeout` deadline after fetching. The crawler checks the returned body size and URL policy before extraction. Rendering preserves the original HTTP status and transfer statistics; it does not turn an HTTP error into a success.
 
 ## Using Cloudflare Browser Rendering
 
-`CloudflareRenderer` sends an authenticated POST to a configured `/content` endpoint or compatible gateway. Pass the full endpoint URL and obtain the token from your application's secret configuration.
+The `CloudflareRenderer` uses a Cloudflare Browser Rendering `/content` endpoint or compatible gateway to render JavaScript. Pass the full endpoint URL and load the token from your application's secrets:
 
 ```rust,no_run
 use spatie_crawler::{CloudflareRenderer, Crawler, RenderMode};
@@ -79,11 +74,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The request contains `url`, `setExtraHTTPHeaders`, and `gotoOptions.timeout`. The adapter accepts HTML in `content`, a string `result`, or `result.content`, and checks a returned final URL when present. Endpoint redirects are refused. The rendering service owns subresource policy and network isolation; validating the target URL locally does not make a remote browser SSRF-safe. There is no custom HTTP-client constructor on this adapter.
+The request contains `url`, `setExtraHTTPHeaders` and `gotoOptions.timeout`. The adapter accepts HTML in `content`, a string `result` or `result.content`, and checks a returned final URL when present. Endpoint redirects are refused. The rendering service must provide its own network isolation; see [browser safety](#browser-safety).
 
 ## Custom renderers
 
-Implement `Renderer` for an application's browser or service integration. Add `async-trait = "0.1"` when implementing this trait in another crate. The example below obtains HTML through an application-supplied async function rather than assuming a browser protocol.
+You can create your own JavaScript renderer by implementing `Renderer`. Add `async-trait = "0.1"` to your dependencies. This example accepts an application-supplied async function that returns rendered HTML:
 
 ```rust,no_run
 use async_trait::async_trait;
@@ -123,4 +118,16 @@ where
 }
 ```
 
-A custom renderer must manage its service/browser lifecycle, network policy, and allocations. Honor the request's timeout, size limit, headers, and redirect policy. Update `final_url` and redirect information if navigation changes. Async deadlines cannot preempt blocking code.
+A custom renderer manages its browser or service lifecycle. Honor the request's timeout, size limit, headers and redirect policy, and update `final_url` and redirect history when navigation changes. Async deadlines cannot preempt blocking code.
+
+## Disabling JavaScript execution
+
+If you've registered a renderer but want to disable it, set `.render_mode(RenderMode::Never)` on the builder. Without a registered renderer, no mode executes JavaScript.
+
+## Browser safety
+
+The HTTP fetcher's [network safeguards](../configuring-the-crawler/configuring-requests.md#network-safety) do not protect browser requests. Scripts, frames, workers, WebSockets and subresources can reach the browser's host network. Main-page URL checks are not an SSRF firewall. Use OS/container network isolation before rendering untrusted sites, whether locally or through a remote service.
+
+Keep Chromium's OS sandbox enabled. Use `.chromium_sandbox(false)` only inside an already isolated environment whose kernel cannot provide that sandbox, not as a general installation fix.
+
+The HTML size limit bounds captured HTML, not browser RAM or subresource downloads. Custom renderers must bound their own allocations. The native renderer forwards request headers only to the original request's origin; a remote rendering service owns its credential and subresource policies.

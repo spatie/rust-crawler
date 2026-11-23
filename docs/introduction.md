@@ -3,7 +3,11 @@ title: Introduction
 weight: 1
 ---
 
-This package crawls websites concurrently using Rust and Tokio. Configure a crawler with a builder, then consume its async event stream. You can replace the URL policy, HTTP transport, link extractor, renderer, throttle, handlers and crawl store.
+This package lets you crawl links on a website. Under the hood, Rust and Tokio are used to crawl multiple URLs concurrently.
+
+Because the crawler can execute JavaScript, it can crawl JavaScript rendered sites. You can use an installed Chrome or Chromium, or Cloudflare Browser Rendering. See [JavaScript rendering](advanced-usage/rendering-javascript.md) for setup and browser safety.
+
+Here's a quick example:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -27,16 +31,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The default crawl stays on the seed's hostname and respects robots rules. Responses arrive through a bounded stream, so you do not have to keep every page body in memory. The default URL queue still grows with discoveries; use a SQLite checkpoint for a disk-backed queue.
+The crawler stays on the same hostname and respects robots rules by default. You can process pages as they arrive without keeping every response body in memory, or [collect the URLs](basic-usage/collecting-urls.md) for later use.
 
-The library and CLI do not require PHP or Node. Optional JavaScript rendering controls an installed Chromium directly through CDP, or uses Cloudflare Browser Rendering. Native browser networking requires a trusted environment; read the [rendering security notes](advanced-usage/rendering-javascript.md) before enabling it.
-
-## Coming from the PHP crawler
-
-These docs follow the [PHP crawler's documentation](https://spatie.be/docs/crawler) structure. Rust uses owned builder values, traits and async streams rather than PHP inheritance and a blocking `start()` call.
-
-Some defaults differ. Rust stays on the same host by default, uses a 30-second request timeout and retries twice. Trailing slashes and query ordering remain significant URL identities. The default HTTP transport cannot report curl-equivalent DNS, TCP, TLS or exact wire-first-byte timings. See [crawl responses](basic-usage/handling-crawl-responses.md) for the measurements it does provide.
-
-This is a crawler library and command-line tool, not a hosted Firecrawl replacement. It includes Markdown extraction, metadata and sitemap-based mapping, but no HTTP server, AI extraction, cloud search or PDF/Office parsing.
+You can also extract [images, scripts, metadata and Markdown](configuring-the-crawler/extracting-resources.md), track [progress](basic-usage/tracking-progress.md), or [resume a crawl](advanced-usage/crawling-across-requests.md) from a SQLite checkpoint.
 
 Continue with [installation & setup](installation-setup.md).

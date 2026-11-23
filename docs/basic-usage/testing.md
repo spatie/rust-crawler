@@ -3,7 +3,7 @@ title: Testing
 weight: 6
 ---
 
-Use `FakeFetcher` to test crawl behavior without HTTP requests. Routes return repeatable `FakeResponse` values or consumable sequences. Clones share routes and request records. Fakes never fall back to real networking.
+The crawler provides a `FakeFetcher` that lets you test your crawl logic without making real HTTP requests. Map URLs to `FakeResponse` values:
 
 ```rust
 use spatie_crawler::{CrawlEvent, Crawler, FakeFetcher, FakeResponse, FinishReason};
@@ -45,15 +45,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-This checks fragment deduplication and the depth boundary. For an application test, use `#[tokio::test] async fn ...` instead of a standalone `main`.
+This collects the seed and its direct link, while checking deduplication and the depth limit. In an application test, use `#[tokio::test] async fn ...` instead of a standalone `main`.
 
-## Matching and robots
+## How faking works
 
-Exact routes match serialized URLs, including trailing slashes and query ordering. `https://example.com` becomes `https://example.com/` when parsed. Patterns containing `*` match arbitrary substrings at that position; the full pattern must match, and the first registered route wins. Register specific routes before broad fallbacks.
+`FakeFetcher` replaces the HTTP transport. Routes match parsed URLs, including trailing slashes and query ordering. `https://example.com` becomes `https://example.com/`. You can use `*` for wildcard matching; the first registered route wins.
 
-Unlike PHP's fake handler, unmatched or exhausted routes return explicit request errors, not automatic 404 responses. Robots requests are not special-cased. Either disable robots for tests unrelated to them, as above, or add a `https://example.com/robots.txt` route. Use a 404 fake response there to represent a missing robots file.
+Unmatched or exhausted routes return request errors; they never make real HTTP requests. Either disable robots checks as above, or add a `https://example.com/robots.txt` route. A 404 response there represents a missing robots file with no restrictions.
 
-## Statuses, headers and retries
+## Faking with custom status codes and headers
 
 ```rust,no_run
 use spatie_crawler::{FakeFetcher, FakeResponse};
@@ -70,20 +70,14 @@ fn fixtures() -> spatie_crawler::Result<FakeFetcher> {
 }
 ```
 
-`FakeResponse::html()` sets an HTML content type. `new()` does not. `header()` appends a header, including repeated values. A `.route()` response repeats indefinitely; `.sequence()` consumes one entry per fetch and errors when exhausted. Disable retries for tests not concerned with them, or provide enough sequence entries. Inspect `fake.requests()` to check URLs, headers, byte limits and timeouts.
+`FakeResponse::html()` returns status 200 and an HTML content type. `new()` does not set a content type. `header()` appends a header. A `.route()` response repeats; `.sequence()` consumes one entry per fetch. Disable retries or provide enough entries when testing failures. Clones share routes and request records; use `fake.requests()` to inspect requests.
 
-The fake replaces transport, so it does not simulate cookies, redirects or DNS enforcement. Use local HTTP fixture servers to test those behaviors. The repository's transport tests demonstrate this pattern.
+The fake does not simulate cookies, redirects or DNS enforcement. Use local HTTP fixture servers for those tests.
 
-## Run this project's checks
+## Testing depth limits
 
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --all-targets
-cargo test --locked --doc
-RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps
-```
+Use `max_depth(1)` to fetch only the seed and its direct links. The example above links to `/two` from `/one`, then asserts that `/two` was not fetched. Use an asymmetric fixture like this to catch an off-by-one depth error.
 
-`cargo test --doc` checks the Rust examples in this guide as well as the README. Examples that would contact websites are compile-only. The network-free crawl example above also runs its assertions.
+## Testing finish reasons
 
-Normal tests use fixtures and need no external website, browser or Cloudflare credentials. The optional real-Chromium test runs with `cargo test --locked --test rendering -- --ignored`. See [JavaScript rendering](../advanced-usage/rendering-javascript.md) before changing browser sandbox settings.
+You can assert which `FinishReason` arrived in the `Finished` event, as the example does for `Completed`. Set `max_pages(1)` on the same crawl to test `PageLimit` instead. Always inspect the optional `error` too, so a scheduler failure cannot pass unnoticed.

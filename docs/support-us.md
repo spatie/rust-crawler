@@ -3,6 +3,6 @@ title: Support us
 weight: 7
 ---
 
-We maintain our [open source packages](https://spatie.be/open-source) alongside our paid products. You can support that work by [buying one of our products](https://spatie.be/open-source/support-us).
+We invest a lot of resources into creating our [best in class open source packages](https://spatie.be/open-source). You can support us by [buying one of our paid products](https://spatie.be/open-source/support-us).
 
-We also appreciate a postcard from your hometown mentioning which packages you use. Our address is on the [contact page](https://spatie.be/about-us), and received postcards appear on our [postcard wall](https://spatie.be/open-source/postcards).
+We highly appreciate you sending us a postcard from your hometown, mentioning which of our package(s) you are using. You'll find our address on [our contact page](https://spatie.be/about-us). We publish all received postcards on [our virtual postcard wall](https://spatie.be/open-source/postcards).

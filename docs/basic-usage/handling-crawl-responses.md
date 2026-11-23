@@ -3,7 +3,7 @@ title: Crawl responses
 weight: 2
 ---
 
-`CrawlEvent::Page` contains a boxed `Page`. Its public fields hold the original `url`, `final_url`, HTTP `status`, `headers`, `body`, redirect history, discovery metadata, extracted `document`, attempt count, stage timings and transport statistics.
+When a URL is successfully crawled, its `Page` event contains a `Page` with the response and information about where the URL was found:
 
 ```rust,no_run
 use spatie_crawler::Page;
@@ -21,15 +21,40 @@ fn inspect(page: &Page) {
 }
 ```
 
-## Bodies and headers
+`page.body` holds the response bytes. `page.text()` decodes them as UTF-8, replacing invalid sequences. It does not detect other encodings. Cloning the body shares its allocation rather than copying it.
 
-`body` is `bytes::Bytes`. Cloning it shares the allocation rather than copying the whole response. `page.text()` returns borrowed text for valid UTF-8 and replaces invalid sequences when needed. It does not apply the HTTP charset to decode other encodings. Keep the original bytes when encoding matters.
+Headers use reqwest's `HeaderMap`. Use `get_all` for repeated values. When serialized to JSON, non-UTF-8 bodies use a `base64` object instead of a string; repeated and non-text headers are preserved too.
 
-Headers use reqwest's `HeaderMap`. Use `get_all` for repeated values and `to_str()` only when a value is valid header text. JSON serialization preserves repeated and non-text headers. Body JSON is a string for valid UTF-8, or an object with a `base64` field otherwise.
+## Transfer statistics
 
-## Querying the DOM
+Each page includes transfer statistics and timings in milliseconds:
 
-`page.dom()` parses a `scraper::Html` on demand. Keep the result when making multiple queries; repeated calls parse again. Add `scraper = "0.24"` to use this example.
+| Field | Meaning |
+| --- | --- |
+| `page.statistics.total_ms` | Total HTTP transfer time |
+| `page.statistics.redirect_ms` | Time spent on redirects |
+| `page.statistics.remote_addr` | Final remote socket address, when available |
+| `page.statistics.downloaded_bytes` | Decompressed bytes read from the HTTP stream |
+| `page.statistics.uploaded_bytes` | GET-body bytes sent; zero with the default transport |
+| `page.timings.fetch_ms` | Time spent fetching across attempts, excluding pacing and retry waits |
+| `page.timings.render_ms` | Rendering duration |
+| `page.timings.extract_ms` | Extraction duration |
+
+`download_bytes_per_second()` divides downloaded bytes by total transfer time. It returns `None` when elapsed milliseconds are zero. Bytes read can exceed the retained body length in [prefix mode](../configuring-the-crawler/handling-responses.md#maximum-response-size); they are not compressed wire bytes or the original full response size.
+
+The default reqwest transport does not expose exact DNS, TCP, TLS or first-byte phase timings. `dns_ms`, `connect_ms`, `tls_ms` and `ttfb_ms` are `None`, not zero-duration measurements. Exact request-wire size is also unavailable. A custom fetcher may supply phase timings. Fakes use default statistics.
+
+Browser rendering preserves the original HTTP status and transfer statistics. Render time is measured separately.
+
+## Redirect history
+
+When the crawler follows redirects, `page.redirects` contains their destinations in order, including the final destination. It does not include the original request URL. An empty vector means no redirect.
+
+The crawler follows up to 10 redirects by default. See [configuring requests](../configuring-the-crawler/configuring-requests.md) to change that limit and review redirect safety.
+
+## Using the DOM crawler
+
+The `dom()` method returns a `scraper::Html`, which makes it easy to extract structured data from pages. Add `scraper = "0.24"` to use this example:
 
 ```rust,no_run
 use scraper::Selector;
@@ -42,11 +67,11 @@ fn headings(page: &Page) -> Result<Vec<String>, Box<dyn std::error::Error>> {
 }
 ```
 
-The extracted document already contains common metadata and discovered links. Use it when you do not need another DOM parse. Markdown is opt-in; see [extracting resources](../configuring-the-crawler/extracting-resources.md).
+Keep the returned DOM when making several queries, so you don't parse the body again. Common metadata and links are already available in `page.document`; see [extracting resources](../configuring-the-crawler/extracting-resources.md).
 
 ## HTTP and transport failures
 
-HTTP 4xx/5xx responses are `Failed` events after applicable retries, not successful `Page` events. Their `response: Option<Box<FetchResponse>>` retains status, headers, body, redirect history and statistics. A transport error has no HTTP response. `FetchResponse` has `text()`, `dom()`, `content_type()`, `is_successful()`, `is_redirect()`, `is_client_error()`, `is_server_error()` and `was_redirected()` helpers.
+HTTP 4xx/5xx responses produce `Failed` events after applicable retries. Their optional `response` retains status, headers, body, redirects and statistics. Transport failures have no response:
 
 ```rust,no_run
 use spatie_crawler::CrawlEvent;
@@ -61,37 +86,19 @@ fn inspect_failure(event: &CrawlEvent) {
 }
 ```
 
-`CrawlEvent::Failed::kind` and `CrawlFailure::kind` use the exported `FailureKind` enum. Branch on this field rather than matching error text:
+Use `FailureKind` rather than matching error text:
 
 | Kind | Meaning |
 | --- | --- |
-| `Timeout` | A request/connect/body deadline or the scheduler's per-request/per-renderer timeout |
-| `Connection` | Connection establishment failed, including DNS/TLS failures reported by reqwest |
+| `Timeout` | A request or renderer timed out, including connection and body timeouts |
+| `Connection` | Connection establishment failed, including DNS/TLS errors reported by reqwest |
 | `Http` | HTTP error status; inspect `response.status` |
-| `Policy` | Explicit URL/network/redirect rejection, including redirect-hop limits |
+| `Policy` | URL, network or redirect rejection, including redirect-hop limits |
 | `ResponseTooLarge` | Body rejected by a byte limit |
-| `Extraction`, `Rendering` | Errors reported by those stages |
-| `Configuration`, `Storage` | Errors reported by extensions or per-job storage operations |
+| `Extraction`, `Rendering` | Errors from those stages |
+| `Configuration`, `Storage` | Extension or per-job storage errors |
 | `Unknown` | Unclassified errors, including custom `Error::Request(String)` and older serialized failures |
 
-The HTTP transport checks reqwest's `is_timeout()` before `is_connect()` while the original error is available. A connection timeout is `Timeout`, not `Connection`. This classification does not distinguish every DNS, TCP and TLS failure. The built-in resolver's network restrictions retain a typed cause and become `Policy`, as do explicit IP-literal restrictions. No classification is inferred from diagnostic text. Custom fetchers can return `Error::Timeout`, `Error::Connection`, `Error::Policy` or other typed variants; `Error::kind()` exposes the mapping. `FakeResponse::error` remains an unclassified request error.
+A connection timeout is `Timeout`; a blocked destination is `Policy`. Custom fetchers can return typed `Error` variants too. `FakeResponse::error` produces `Unknown`.
 
-Request, connection and timeout failures still use the configured fetch retries, as do HTTP 429 and 5xx responses. Explicit policy and size errors do not retry. Classification describes the cause, not whether an application should report a URL as broken. Resource provenance remains in `url.resource_type`, `url.found_on` and `url.link_text`. The crawler does not suppress resource connection failures or request timeouts on an application's behalf.
-
-Crawl-wide time budgets cancel pending work and produce `Finished { reason: FinishReason::TimeLimit, .. }`, without inventing `Failed` events for cancelled requests. Failures completed before the crawl deadline remain failures. Inspect the final event for scheduler/storage errors; not every such error is a per-URL failure.
-
-## Redirects
-
-`page.redirects` contains redirect destinations in order, including the final destination, not the original request URL. An empty vector means no redirect. The built-in transport follows up to ten hops by default and checks each destination against crawl policy and network restrictions. Configure the limit with `HttpFetcher::builder().max_redirects(n)`. A redirect with a Location header beyond that budget is a request error; zero rejects the first such redirect rather than returning its response.
-
-Authorization, Cookie and Proxy-Authorization headers are stripped across origins. Arbitrary custom secret headers are not. Robots rules and pacing apply to scheduled URLs, not intermediate redirect hops.
-
-## Timings and statistics
-
-`page.timings` contains `fetch_ms`, `render_ms` and `extract_ms`. These describe crawler stages, not individual network phases.
-
-`page.statistics` describes the underlying HTTP transfer. The default transport measures `total_ms`, `redirect_ms`, the final `remote_addr`, decoded `downloaded_bytes` and uploaded GET body bytes, which are zero. `download_bytes_per_second()` divides decoded body bytes by total elapsed time and returns `None` for zero elapsed milliseconds.
-
-`dns_ms`, `connect_ms`, `tls_ms` and `ttfb_ms` are `None` because reqwest does not expose those exact phases here. They are not zero-duration measurements. Exact request-wire size is also unavailable. A custom fetcher can supply phase measurements; these fields do not promise PHP/curl timing parity. Fakes use default statistics unless a custom fetcher populates them.
-
-Browser rendering preserves the original HTTP status and transfer statistics. Render time is separate; rendering a challenge page does not turn its original HTTP failure into success.
+Failure events retain `url.found_on`, `url.link_text` and `url.resource_type`. The application decides which failures to report. Crawl-wide time limits produce `Finished` with `TimeLimit`, not failures for cancelled requests. Inspect the final event's optional `error` for scheduler or storage problems.

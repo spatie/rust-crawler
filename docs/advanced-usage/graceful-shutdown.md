@@ -3,15 +3,13 @@ title: Graceful shutdown
 weight: 6
 ---
 
-Call `Crawl::cancel()` or cancel a clone of `Crawl::cancellation_token()` to interrupt an execution. Then keep draining the stream. The scheduler recovers unfinished claims, records elapsed time, and emits `Finished` with `FinishReason::Cancelled` unless cleanup itself fails.
+When running the crawler as a long-lived CLI process, you may want to stop it cleanly with Ctrl+C or SIGTERM instead of killing it mid-request. The CLI handles both signals on Unix and Ctrl+C on other platforms.
 
-Cancellation does not wait for every HTTP request to complete normally. It drops pending async processing and requeues unfinished claims. A blocking extractor or backend operation may continue after its future is dropped. Allow cleanup to finish before shutting down the Tokio runtime or reopening a checkpoint.
+In a library application, call `crawl.cancel()` and keep reading until the stream ends. The crawler cancels pending async work, recovers unfinished claims and emits `Finished` with `FinishReason::Cancelled`, unless cleanup fails. It does not wait for every HTTP request to complete normally.
 
 ## Handling Ctrl+C and SIGTERM
 
-Unlike the PHP crawler's automatic `pcntl` integration, the Rust library installs no signal handlers. The executable handles Ctrl+C and, on Unix, SIGTERM. Library users choose how application signals map to cancellation.
-
-This example handles Ctrl+C on every supported platform and SIGTERM on Unix. Your application's Tokio dependency needs the `signal` feature in addition to `macros` and `rt-multi-thread`.
+The library does not install signal handlers. To handle signals in your application, enable Tokio's `signal` feature alongside `macros` and `rt-multi-thread`:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler, FinishReason, SqliteStore};
@@ -69,16 +67,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The signal branch runs only once. After cancellation the event branch continues until `next()` returns `None`; it does not break at `Finished`. A bounded event channel needs a consumer, including during shutdown. Slow output and observers can delay final-event delivery.
+After cancellation, keep reading until `next()` returns `None`, not just until `Finished`. Slow output and observers can delay cleanup. Blocking extractors and backend operations can continue after cancellation; let cleanup finish before stopping the runtime or reopening the checkpoint.
 
-To cancel from another task, clone `crawl.cancellation_token()` before moving the stream and call `token.cancel()` from that task. Dropping the stream also requests cancellation, but cannot await recovery or guarantee receipt of the final event. Do not drop the stream as your normal shutdown procedure.
+To cancel from another task, clone `crawl.cancellation_token()` and call `token.cancel()` there. Dropping the stream requests cancellation too, but cannot wait for cleanup or return the final event.
 
 ## Stopping after a completed page
 
-If you want the current handled page committed and emitted before stopping, return `PageAction::Stop` from a [custom handler](custom-request-handlers.md), or use `stop_when` to inspect progress between jobs. Both finish with `FinishReason::Stopped`. Concurrency means other requests may already be in flight; their unfinished claims are recovered rather than drained to normal completion.
+Return `PageAction::Stop` from a [custom handler](custom-request-handlers.md) to commit and emit the current page before stopping. You can also use `stop_when` to inspect progress between jobs. Both finish with `FinishReason::Stopped`; other unfinished claims are recovered for later.
 
 ## Resuming after shutdown
 
-Reopen the checkpoint with the same seed and configuration after the scheduler releases it. SQLite's exclusive `.lock` lease prevents concurrent opens; shared references can keep that lease alive after the stream ends. Recovery preserves terminal URLs and requeues in-flight ones. See [crawling across requests](crawling-across-requests.md).
-
-SIGKILL, process crashes, and runtime termination do not run graceful cleanup. Startup recovery handles abandoned claims, but elapsed time from the interrupted execution may not have been saved. Persisted attempt budgets remain consumed. Completion commits before event emission, so checkpoint recovery is not an exactly-once output guarantee.
+After cleanup, reopen the checkpoint with the same seed and configuration to continue. SIGKILL and process crashes do not run cleanup. See [checkpoint guarantees](crawling-across-requests.md#checkpoint-guarantees) for recovery and output delivery after a crash.

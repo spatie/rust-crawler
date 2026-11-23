@@ -3,7 +3,11 @@ title: Tracking progress
 weight: 6
 ---
 
-Every event contains a `Progress` snapshot. Use it to report work without counting events yourself. Event counts and URL counts differ because a URL can cause several events.
+The crawler provides real-time progress tracking through `Progress` and reports why a crawl stopped through the `FinishReason` enum.
+
+## Progress
+
+Every event contains a `Progress` snapshot. Here's an example that logs progress during a crawl:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -20,7 +24,7 @@ fn configured() -> spatie_crawler::Result<Crawler> {
 }
 ```
 
-## Progress fields
+The following fields are available:
 
 | Field | Meaning |
 | --- | --- |
@@ -35,11 +39,11 @@ fn configured() -> spatie_crawler::Result<Crawler> {
 | `elapsed_ms` | Elapsed time in this execution. |
 | `total_elapsed_ms` | Persisted elapsed time plus the current execution. |
 
-Stored counts and attempt budgets survive checkpoint resumes. `retries`, `malformed` and `elapsed_ms` describe the current execution. Scope refusals can produce a `Skipped` event without becoming stored outcomes. A noindex page can contribute links while counting as a stored skip.
+Stored counts survive checkpoint resumes. `retries`, `malformed` and `elapsed_ms` describe the current execution. Scope refusals can emit `Skipped` without adding a stored outcome. A fetched `noindex` page counts as a stored skip but can still contribute links.
 
-## Finish reasons
+## FinishReason
 
-The `Finished` event reports why scheduling stopped:
+The `Finished` event contains a `FinishReason` enum that tells you why the crawl stopped:
 
 | Reason | Meaning |
 | --- | --- |
@@ -50,7 +54,7 @@ The `Finished` event reports why scheduling stopped:
 | `Cancelled` | The cancellation token was cancelled. |
 | `Failed` | The scheduler or store failed; inspect `error`. |
 
-`Completed` does not imply every URL succeeded. Check `progress.failed` too. Limits and application stops leave work for a later checkpoint execution. See [limits](../configuring-the-crawler/setting-crawl-limits.md).
+`Completed` means no work remains, not that every URL succeeded. Check `progress.failed` too. Limits and application stops can leave work for a later [checkpoint execution](../advanced-usage/crawling-across-requests.md).
 
 ## Prometheus
 

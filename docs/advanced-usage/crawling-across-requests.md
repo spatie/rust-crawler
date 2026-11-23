@@ -3,13 +3,11 @@ title: Crawling across requests
 weight: 4
 ---
 
-Use a `SqliteStore` checkpoint to split a crawl into executions. This works for CLI batches, background workers, or an application that starts a batch from an HTTP request. The crate does not provide an HTTP server.
-
-Unlike PHP queue serialization, the SQLite store updates the frontier as work completes. There is no separate serialization step after each batch.
+You can use `max_pages` to break up long running crawls across multiple requests or worker jobs. This is useful in serverless environments or when you want to avoid timeouts. See [setting crawl limits](../configuring-the-crawler/setting-crawl-limits.md) for all available options.
 
 ## Initial request
 
-Choose a checkpoint path and seed that identify one crawl. `max_pages` limits the current execution; `max_pages_total` and `time_limit_total` constrain the same crawl across executions.
+To start crawling across different requests, create a `SqliteStore` and pass it to the crawler. The store saves queued URLs and their processing state as the crawl progresses, without a separate serialization step:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler, SqliteStore};
@@ -38,11 +36,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Keep consuming through the end of the stream, not just until the first page or the `Finished` event. The scheduler must finish and release the checkpoint before another execution opens it. If your request is about to time out, request cancellation early and keep draining. See [graceful shutdown](graceful-shutdown.md).
+Keep reading until the stream ends before reopening the checkpoint. If your request is about to time out, [cancel early and let cleanup finish](graceful-shutdown.md).
 
 ## Subsequent requests
 
-Reopen the same file, use the same seed, and supply the intended configuration again. Running this example repeatedly takes further batches of up to ten URL jobs.
+For following requests, reopen the same database and pass it to the crawler:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler, SqliteStore};
@@ -70,26 +68,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Startup returns in-flight claims to the queue. Completed, failed, skipped, and mapped URLs remain terminal; they are not automatically retried on resume. Newly supplied scope and depth policies apply to queued work. A URL refused on resume becomes a terminal skip.
+This processes another batch of up to ten URLs, up to 1,000 attempts and one hour across executions. Use the same seed and reapply your configuration: the database stores crawl state, not headers, filters or renderer settings. A different seed is rejected. Use a new database for a fresh crawl.
 
-Configuration is not stored. Reapply headers, authentication, scope, extractors, renderers, and limits yourself. A checkpoint with a different seed is rejected. Use a new checkpoint for a fresh crawl or to fetch terminal URLs again.
+## Checkpoint guarantees
 
-## Budgets and progress
+### Recovery and limits
 
-`max_pages` and `time_limit` are per-execution limits. Their `_total` counterparts subtract persisted attempts or elapsed time from the configured total. The tighter remaining limit wins. Repeating a total of 1,000 does not grant another 1,000 attempts on every resume.
+On startup, unfinished claims return to the queue. Completed, failed, skipped and mapped URLs stay terminal and are not fetched again. New scope and depth settings apply to queued work; URLs refused on resume become terminal skips.
 
-An attempt is one URL job, not one retry. The store records it before its first fetch, so interrupted attempts still consume the total budget. Scope/depth/robots refusals and mapped targets do not consume fetch attempts. Discovery and terminal counts are cumulative; retries and malformed-reference counts describe the current execution.
+Attempt counts are saved before fetching, so interrupted attempts still consume the total page limit. Elapsed time includes initialization and output backpressure, but is saved during cleanup. A crash can lose elapsed time from the interrupted execution; it does not refund attempts. See [limits](../configuring-the-crawler/setting-crawl-limits.md) for what counts toward each limit.
 
-Elapsed time includes initialization and event-stream backpressure. It is persisted during scheduler cleanup, including normal completion and handled cancellation. A hard process crash can lose elapsed time from the interrupted execution. Persisted attempts are not refunded. Total elapsed time is therefore not a crash-proof wall-clock deadline or a billing limit.
+### Exclusive access
 
-## Checkpoint leases
+Use only one scheduler per store, including stores passed through `shared_store`. `SqliteStore::open` takes an exclusive OS lease through a companion `.lock` file, but sharing an already open store does not prevent concurrent schedulers.
 
-`SqliteStore::open` takes an exclusive OS lease using a companion `.lock` file. Another open of the same checkpoint fails while the store is alive, including before a crawl starts or after it finishes if your application retains a shared store reference. You must also ensure only one scheduler uses an existing store instance. `shared_store` does not enforce that requirement; sharing one instance bypasses the separate-open protection.
+Release all store references before reopening or moving a checkpoint. Keep the database, WAL and related files together. Do not delete a lock file to bypass a live lease. Crashed processes release their OS leases automatically.
 
-Do not delete a lock file to bypass an active lease. Keep the database, WAL, and related files together. Stop the scheduler and release all store references before moving or reopening a checkpoint. A stale filename is not itself an active OS lease; a crashed process releases the lease.
+### Saving output
 
-## Output is not a checkpoint
+A checkpoint saves URL state, not page bodies or acknowledged output. Completion and new discoveries commit before the page, failure or mapping event is emitted. A crash between that commit and delivery can leave a completed URL with no saved result. Interrupted fetches can run again after recovery.
 
-The store atomically commits completion and discoveries **before** emitting the page/failure/mapping event. A crash after that commit can leave a terminal URL whose event never reached your output. An interrupted fetch can also run again after recovery.
-
-Neither the event stream nor `on_event` provides exactly-once output, output acknowledgements, or a durable page archive. Appending JSONL is not an atomic transaction with the frontier. Persist results separately. If your application needs atomic completion and result storage, design a storage protocol for that requirement rather than treating emitted events as an acknowledged queue. See the [custom store contract](using-a-custom-crawl-queue.md).
+Neither the event stream, observers nor appending JSONL guarantees exactly-once output. Save results separately. If you need completion and result storage to commit atomically, you'll need a storage protocol that covers both; implementing a [custom store](using-a-custom-crawl-queue.md) alone does not provide it.

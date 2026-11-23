@@ -3,11 +3,9 @@ title: Custom link extraction
 weight: 2
 ---
 
-Implement `Extractor` to change discovery or document extraction. Its synchronous `extract` method receives the decoded response body, the final response URL, and the content type. The crawler runs extraction on Tokio's blocking pool.
+You can customize how links are extracted from a page by creating a type that implements `Extractor`. Its `extract` method receives the response text, final URL and content type, and returns a `Document`.
 
-## Custom extraction
-
-This extractor keeps the default HTML/XML behavior and adds a known related URL to HTML pages. Add `url = "2"` to your dependencies to name the `Url` type in an implementation.
+This example adds a related URL to the default extractor's results. Add `url = "2"` to your dependencies:
 
 ```rust,no_run
 use spatie_crawler::{
@@ -52,17 +50,21 @@ fn custom_crawler() -> spatie_crawler::Result<Crawler> {
 }
 ```
 
-An `ExtractedLink` contains a parsed `url`, optional `link_text`, and `resource_type`. Types are `Link`, `Sitemap`, `Image`, `Script`, `Stylesheet`, and `OpenGraphImage`. The crawler adds parent URL and depth when scheduling discoveries, then applies scope, depth, robots policy, and store deduplication. Returning a link does not guarantee it will be fetched.
+Each `ExtractedLink` has the following properties:
 
-For malformed references, add a `MalformedLink { url, error, resource_type, link_text }` to `Document::malformed_links` instead of failing the whole page. `Document::default()` permits indexing and following. A replacement extractor must set `may_index`, `may_follow`, and `is_sitemap` correctly for the formats it supports. Delegating to `HtmlExtractor` preserves its metadata and HTML robots handling. Header-level `X-Robots-Tag` rules are applied by the crawler after extraction.
+- `url`: the discovered URL.
+- `link_text`: the text content of the link, if any.
+- `resource_type`: `Link`, `Sitemap`, `Image`, `Script`, `Stylesheet` or `OpenGraphImage`.
 
-The default extractor follows page links, including supported next/previous and alternate links. Resource extraction is opt-in through `HtmlExtractor::also_extract` or `extract_all`. Markdown selectors affect Markdown only, not discovery. See [extracting resources](../configuring-the-crawler/extracting-resources.md).
+Add invalid references to `Document::malformed_links` as `MalformedLink { url, error, resource_type, link_text }` rather than failing the whole page. The crawler adds parent URL and depth, then applies scope, limits, robots rules and deduplication before fetching discoveries.
+
+By default, `HtmlExtractor` extracts page links, including next/previous and alternate links. You can also enable [resource extraction](../configuring-the-crawler/extracting-resources.md).
+
+The crawler runs extraction on Tokio's blocking pool. A replacement extractor should set `may_index`, `may_follow` and `is_sitemap` for its supported formats. `Document::default()` permits indexing and following. Delegating to `HtmlExtractor` preserves metadata and HTML robots rules; the crawler applies `X-Robots-Tag` headers afterward.
 
 ## Crawling sitemaps
 
-`HtmlExtractor` parses XML sitemap URL sets and sitemap indexes when the response has an XML content type. Index entries become `ResourceType::Sitemap`; URL-set entries become `ResourceType::Link`. Sitemap nesting does not increase HTML link depth. To start from a known sitemap, use its URL as the seed.
-
-To discover sitemap locations as well as ordinary links, enable `discover_sitemaps(true)`:
+There is a built-in option to discover sitemaps in addition to following links. It supports sitemap index files:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -88,7 +90,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Discovery reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. These URLs and nested indexes use the regular scope, limits, and deduplication. A 404 for a sitemap discovery is a skip. Sitemap fetching requires no separate parser registration, but a custom extractor must preserve XML support if you need it.
+This reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. To start from a known sitemap, use its URL as the seed. The default extractor parses XML sitemap responses without extra setup; custom extractors need to preserve XML support.
+
+Sitemap locations use `ResourceType::Sitemap`; page locations use `Link`. Nesting sitemaps does not increase HTML link depth. Normal scope and crawl limits apply. A 404 for a sitemap probe is a skip.
 
 ## Mapping without fetching discovered pages
 
@@ -121,6 +125,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The library requires both settings explicitly; `map_only(true)` alone does not turn on sitemap discovery. Independent roots added with `seed_urls` are fetched too. `Discovered` means a URL was mapped, not that it is reachable or indexable. Mapping cannot find links inside pages it does not fetch. Robots refusals still produce skips, and mapped targets count in `progress.mapped`, not in fetched-page successes.
+Enable both settings: `map_only(true)` alone does not discover sitemaps. The primary seed and additional `seed_urls` are still fetched. Mapped targets count in `progress.mapped`, not successes, and remain terminal in the store. Use a fresh store for a later content crawl.
 
-Mapped URLs are terminal in the store. Use a fresh store for a later content crawl rather than expecting a checkpoint from mapping to refetch mapped targets. See [crawling across requests](crawling-across-requests.md).
+Mapping finds URLs without establishing reachability or indexability. It cannot find links inside pages it does not fetch. See [collecting URLs](../basic-usage/collecting-urls.md) for the CLI equivalents.

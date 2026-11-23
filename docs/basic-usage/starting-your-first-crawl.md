@@ -3,7 +3,7 @@ title: Your first crawl
 weight: 1
 ---
 
-Build a crawler, start it with `crawl()`, and keep reading events until the stream ends:
+The simplest way to start crawling is to build a crawler and read its events:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -33,11 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-`Crawler::builder()` validates the seed URL. Builder methods consume and return the builder; `build()` validates the remaining configuration. `crawl()` consumes the crawler and starts a background scheduler on the current Tokio runtime.
-
-`Crawl` has an async `next()` method and implements `Stream`. You do not need a stream extension import for the example above. Request failures arrive as events rather than an error from `next()`. Also inspect the final event's `error`, which can report scheduler or storage failures.
-
-## Events
+The following events are available:
 
 | Event | Meaning |
 | --- | --- |
@@ -49,14 +45,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `MalformedUrl` | A page contained an invalid URL reference. |
 | `Finished` | Scheduling has stopped; inspect the finish reason and optional error. |
 
-Every event contains a progress snapshot. See [tracking progress](tracking-progress.md).
+Each event contains a `Progress` snapshot with live crawl statistics. The `Finished` event also contains a `FinishReason` that tells you why the crawl stopped. Check its optional `error` for scheduler or storage failures. See [tracking progress](tracking-progress.md) for details.
 
-## Defaults
+By default, the crawler processes up to 10 URLs concurrently, stays on the same hostname and respects robots rules. Results arrive in completion order. Page and depth limits are unlimited unless you set them, as the example does.
 
-The crawler stays on the seed's exact hostname, runs up to 10 URL jobs concurrently and respects robots rules. Page and depth limits are unlimited unless you set them. The example deliberately sets both.
+Keep reading until `next()` returns `None`, including when cancelling a crawl. This lets the scheduler finish cleanup. See [graceful shutdown](../advanced-usage/graceful-shutdown.md).
 
-The seed has depth zero. Results arrive in concurrent completion order, not URL order. Network checks block private destinations by default.
-
-The event buffer defaults to eight. Slow consumers apply backpressure; collecting all events into a vector gives up that memory advantage. Do not simply drop the stream when you need a completed checkpoint or final statistics. See [graceful shutdown](../advanced-usage/graceful-shutdown.md).
-
-For short synchronous callbacks, use [observers](using-observers.md). For async storage or processing, consume the stream or implement a [custom request handler](../advanced-usage/custom-request-handlers.md).
+You can also register [closure callbacks](using-observers.md) for logging or metrics. For asynchronous work such as saving pages to a database, use the event loop above.

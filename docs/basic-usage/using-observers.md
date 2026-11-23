@@ -3,7 +3,7 @@ title: Using observers
 weight: 3
 ---
 
-Register `on_event` closures for short synchronous logging or metrics. An observer receives a borrowed `CrawlEvent`, including its progress snapshot.
+You can use closure callbacks to log crawl results or update metrics. Register an observer with `on_event`:
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -23,13 +23,13 @@ fn configured() -> spatie_crawler::Result<Crawler> {
 }
 ```
 
-`on_will_crawl` runs once before a URL's first fetch, not before each retry. Request hooks run per attempt; see [configuring requests](../configuring-the-crawler/configuring-requests.md).
+The callback receives a `CrawlEvent` with the page or failure and live crawl statistics. See [crawl responses](handling-crawl-responses.md) and [tracking progress](tracking-progress.md). `on_will_crawl` runs once before a URL's first fetch, not before each retry.
 
-## Multiple observers
+## Using multiple observers
 
-Call `on_event` more than once to register multiple observers. They run in registration order, before the event enters the stream. Stream consumers still receive the same events.
+You can add multiple observers. They will all be notified in the order they were added, before the event enters the stream:
 
-Rust does not require an observer base class. Use a function or capture an owned service in a `move` closure. Closures must be `Send + Sync + 'static`; use `Arc` and suitable synchronization for shared mutable state.
+Use a `move` closure and `Arc` to share state with your application. Callbacks must be `Send + Sync + 'static`.
 
 ```rust,no_run
 use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
@@ -56,6 +56,4 @@ fn configured() -> spatie_crawler::Result<(Crawler, Arc<AtomicUsize>)> {
 
 ## Async work
 
-Observers run on the scheduler. Blocking or slow work delays crawling, cancellation and event delivery. Consume the async stream for database writes and file output, or implement `CrawlHandler` when you need to modify a page before completion. See [custom request handlers](../advanced-usage/custom-request-handlers.md).
-
-Observers do not acknowledge durable output. A completed checkpoint entry may exist without a delivered event after a crash. See [crawling across requests](../advanced-usage/crawling-across-requests.md).
+Keep callbacks short: blocking or slow work delays the crawl and cancellation. Use the [async event stream](starting-your-first-crawl.md) for database writes and file output. To modify pages before they are completed, use a [custom request handler](../advanced-usage/custom-request-handlers.md).
