@@ -635,13 +635,14 @@ async fn prefix_stops_at_exact_limit_without_waiting_for_eof() {
 
 #[tokio::test]
 async fn typed_failures_preserve_http_response_retries_and_resource_provenance() {
-    // Reserve a local port without listening, so connection refusal needs no DNS
-    // or external network and another parallel test cannot claim the port.
-    let refused = tokio::net::TcpSocket::new_v4().unwrap();
-    refused.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let refused_url = format!("http://{}/script.js", refused.local_addr().unwrap());
+    // HTTPS against a plain HTTP server fails during connection establishment,
+    // without relying on platform-specific refusal of a non-listening port.
+    let plain_http = Site::start(Router::new()).await;
+    let connection_error_url = plain_http
+        .at("/script.js")
+        .replacen("http://", "https://", 1);
     let html = format!(
-        "<a href='/missing'>Missing page</a><img src='/timeout'><script src='{refused_url}'></script>"
+        "<a href='/missing'>Missing page</a><img src='/timeout'><script src='{connection_error_url}'></script>"
     );
     let site = Site::start(
         Router::new()
