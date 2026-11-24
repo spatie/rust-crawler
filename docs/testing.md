@@ -18,4 +18,14 @@ Set `RUSTFLAGS` and `RUSTDOCFLAGS` to `-D warnings` to match CI. Check the minim
 
 Install `cargo-audit` with `cargo install cargo-audit --locked`, then run `cargo audit` to check dependencies against the RustSec advisory database.
 
-CI runs stable Rust on Linux, macOS and Windows, plus MSRV and audit jobs on Linux. Linux also exercises native Chromium rendering. See the [README testing section](https://github.com/spatie/rust-crawler#testing) for the browser test requirements and [testing crawl logic](basic-usage/testing.md) for fake-fetcher examples.
+CI runs stable Rust on Linux, macOS and Windows, plus MSRV and audit jobs on Linux. Linux also exercises native Chromium rendering. See [testing crawl logic](basic-usage/testing.md) for fake-fetcher examples.
+
+## Native Chromium integration
+
+Tests use local fixture servers rather than public websites. The default suite needs no external service, browser or API key. To run the native browser integration test, install Chromium and run:
+
+```sh
+cargo test --locked --test rendering -- --ignored
+```
+
+Set `CHROME_PATH` if automatic discovery cannot find Chromium. Only in an already isolated container without sandbox support, set `RUST_CRAWLER_CHROME_NO_SANDBOX=1` for that test. Cloudflare behavior is checked against local mock endpoints, not a live account.
