@@ -97,5 +97,3 @@ rust-crawler crawl https://example.com --limit 100 --metrics crawl.prom
 ```
 
 Protect output files containing URLs or page content.
-
-See [Rust progress contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#tracking-progress).

@@ -206,5 +206,3 @@ while let Some(event) = crawl.next().await {
 ```
 
 Markdown selectors do not restrict link discovery or metadata.
-
-See [Rust extraction details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#extracting-resources) for resource variants, metadata and Markdown options.

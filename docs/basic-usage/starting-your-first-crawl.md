@@ -57,4 +57,4 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-For asynchronous work, use the event loop instead of a synchronous callback. See [Rust event and lifecycle details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#starting-your-first-crawl).
+For asynchronous work, use the event loop instead of a synchronous callback.

@@ -54,7 +54,7 @@ Each `ExtractedLink` has the following properties:
 
 By default, `HtmlExtractor` is used. It extracts URLs from `<a>` tags, `<link rel="next/prev">`, and `<link hreflang>` elements. When [resource extraction](../configuring-the-crawler/extracting-resources.md) is enabled, it also extracts images, scripts, stylesheets, and Open Graph images.
 
-Preserve robots flags and sitemap support when replacing the extractor. See the [extraction contract](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#extracting-custom-links).
+Preserve robots flags and sitemap support when replacing the extractor.
 
 <a id="crawling-sitemaps"></a>
 
@@ -81,4 +81,4 @@ This reads robots.txt sitemap declarations and probes `/sitemap.xml`. You can al
 
 ## Mapping without fetching discovered pages
 
-See [collecting URLs](../basic-usage/collecting-urls.md) for the mapping example. Mapping does not check target reachability or indexability; use a fresh store for a later content crawl. The [mapping reference](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#extracting-custom-links) explains its limits.
+See [collecting URLs](../basic-usage/collecting-urls.md) for the mapping example. Mapping does not check target reachability or indexability; use a fresh store for a later content crawl.

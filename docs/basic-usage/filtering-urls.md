@@ -147,4 +147,4 @@ let mut crawl = Crawler::builder("https://example.com")?
 
 `exclude_glob` patterns block matching URLs from being added to the crawl queue, regardless of what the crawl policy returns. When a URL matches both an `always_crawl_glob` and an `exclude_glob` pattern, `always_crawl_glob` wins.
 
-Always-crawl rules do not bypass network or resource limits or document-level robots directives. See [Rust filtering details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#filtering-urls) for regex variants, policy checks and closure requirements.
+Always-crawl rules do not bypass network or resource limits or document-level robots directives.

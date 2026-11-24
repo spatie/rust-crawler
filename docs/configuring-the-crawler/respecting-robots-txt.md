@@ -107,5 +107,3 @@ Robots fetch errors and HTTP 401, 403 or 5xx deny access. Other 4xx responses im
 ## Document indexing and following
 
 With robots enabled, noindex produces `Skipped`, not `Page`, but can still contribute links unless following is forbidden.
-
-See [Rust robots behavior](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#respecting-robots-txt) for fetching, crawl delay, events and policy overrides.

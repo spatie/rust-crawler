@@ -69,4 +69,4 @@ loop {
 
 This is especially useful when combining with [crawling across requests](crawling-across-requests.md). A graceful shutdown ensures that the crawl queue remains in a consistent state, so you can resume crawling later.
 
-Wait for cleanup before reopening a checkpoint. SIGKILL cannot run cleanup; see the [cancellation and recovery contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#graceful-shutdown).
+Wait for cleanup before reopening a checkpoint. SIGKILL cannot run cleanup.

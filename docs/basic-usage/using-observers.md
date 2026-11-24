@@ -69,4 +69,4 @@ They will all be called in the order they were added. Callbacks run before event
 
 ## Async work
 
-Use the [async event stream](starting-your-first-crawl.md) for slow or asynchronous work; callbacks are synchronous. See [Rust observer details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#using-observers) for callback requirements and request handlers.
+Use the [async event stream](starting-your-first-crawl.md) for slow or asynchronous work; callbacks are synchronous.

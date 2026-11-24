@@ -197,5 +197,3 @@ let mut crawl = Crawler::builder("https://example.com")?
 ```
 
 These comments assume a fresh checkpoint and enough URLs. Never run concurrent crawls against the same store.
-
-See [Rust crawl-limit contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#setting-crawl-limits) before resuming persisted crawls.

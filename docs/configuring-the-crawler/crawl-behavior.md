@@ -126,5 +126,3 @@ let mut crawl = Crawler::builder_with_scheme("example.com", "http")?
 ## Host scope
 
 Scope defaults to the seed's exact hostname, across schemes and ports. Widening it can leak credentials; read [network safety](configuring-requests.md#network-safety) first.
-
-See [Rust behavior](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#crawl-behavior) for scheduling, scope options and throttle contracts.

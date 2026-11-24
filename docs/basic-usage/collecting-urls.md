@@ -80,5 +80,3 @@ while let Some(event) = crawl.next().await {
 ```
 
 Mapping reports unfetched `Discovered` URLs, not reachability or recursive traversal.
-
-See [Rust collection details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#collecting-urls) for URL metadata, mapping and batch roots.

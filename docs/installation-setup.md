@@ -17,7 +17,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 You'll need [Rust](https://rustup.rs/) 1.89 or later and a C compiler for bundled SQLite. No additional setup is needed. The crawler works out of the box.
 
-Examples hide their Tokio `main` wrapper and event-draining setup. Imports remain visible; [setup and dependency details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#installation-and-examples) are in the reference.
+Examples hide their Tokio `main` wrapper and event-draining setup. Imports remain visible.
 
 ## Install the CLI
 

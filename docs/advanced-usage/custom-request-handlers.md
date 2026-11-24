@@ -70,4 +70,4 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-Keep page URL identities unchanged. Handler actions, error propagation and hook alternatives are described in the [handler reference](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#custom-request-handlers).
+Keep page URL identities unchanged.

@@ -55,4 +55,4 @@ The behavior is based on the information in the queue. Only if the same database
 
 ## Checkpoint guarantees
 
-Use one crawl per store, drain the stream before reopening it, and reapply the same seed and configuration. Checkpoints save URL state, not output; crashes can lose output or elapsed time. Read the [checkpoint and delivery contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#crawling-across-requests) before using persistent crawls.
+Use one crawl per store, drain the stream before reopening it, and reapply the same seed and configuration. Checkpoints save URL state, not output; crashes can lose output or elapsed time.

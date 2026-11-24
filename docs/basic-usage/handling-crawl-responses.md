@@ -168,4 +168,4 @@ while let Some(event) = crawl.next().await {
 # }
 ```
 
-Match `FailureKind`, not error text. See [Rust response contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#handling-crawl-responses).
+Match `FailureKind`, not error text.

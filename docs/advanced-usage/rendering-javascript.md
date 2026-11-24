@@ -128,4 +128,4 @@ Without a registered renderer, no mode executes JavaScript.
 
 ## Browser safety
 
-HTTP safeguards do not cover browser traffic. Keep Chromium's sandbox enabled and isolate untrusted sites at the OS/container network level. See the [renderer contract](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#rendering-javascript) for memory and credential limits.
+HTTP safeguards do not cover browser traffic. Keep Chromium's sandbox enabled and isolate untrusted sites at the OS/container network level. The HTML size limit does not bound browser memory or subresource downloads. Remote rendering services manage their own credential and network policies.

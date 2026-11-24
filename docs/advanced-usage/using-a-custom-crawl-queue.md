@@ -96,7 +96,7 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-Use only one crawl per store. Read the [store contract](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#using-a-custom-crawl-queue) for required atomic operations, recovery and cancellation handling.
+Use only one crawl per store. A custom store must atomically complete a URL and enqueue its discoveries. Finish pending writes before recovering interrupted claims, including during cancellation.
 
 Here are the built-in queue implementations:
 

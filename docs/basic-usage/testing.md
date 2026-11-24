@@ -248,5 +248,3 @@ assert_eq!(reason, Some(FinishReason::PageLimit));
 # Ok(())
 # }
 ```
-
-See [Rust fake-fetcher details](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#testing) for route matching, response sequences and request assertions.

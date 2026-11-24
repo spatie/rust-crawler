@@ -70,5 +70,3 @@ This will prevent parsing pages that have different MIME types, like binary file
 When a response has a non-allowed MIME type, the crawler will still notify your observers via `Skipped`. This lets you track all URLs the crawler visits, regardless of content type. Skips count toward page limits; HTTP errors still fail.
 
 Allowing `text/plain` does not parse it as HTML; also configure `HtmlExtractor::default().also_parse_mime_type("text/plain")`. An empty allowlist disables filtering.
-
-See [Rust response contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#handling-responses).

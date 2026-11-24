@@ -405,6 +405,4 @@ Private and loopback destinations require `allow_private_networks(true)`; some r
 
 Redirect targets must pass crawl policy, but get no robots checks or pacing. Standard authorization and cookies are stripped across origins; custom secrets are not.
 
-See [Rust request contracts](https://github.com/spatie/rust-crawler/blob/main/PARITY.md#configuring-requests).
-
 See also [browser safety](../advanced-usage/rendering-javascript.md#browser-safety).
