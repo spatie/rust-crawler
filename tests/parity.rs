@@ -49,6 +49,85 @@ fn fixture() -> FakeFetcher {
 }
 
 #[tokio::test]
+async fn robots_refusal_on_retry_does_not_refund_a_page_attempt() {
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/robots.txt",
+            FakeResponse::new("User-agent: *\nDisallow: /private"),
+        )
+        .route("https://example.test/", FakeResponse::new("").status(503))
+        .route("https://example.test/other", FakeResponse::html("other"));
+    let mut requests = 0;
+    let calls = Arc::new(Mutex::new(0));
+    let result = events(
+        Crawler::builder("example.test")
+            .unwrap()
+            .seed_urls(["/other"])
+            .fetcher(fetcher.clone())
+            .concurrency(1)
+            .max_pages(1)
+            .retry_delay(Duration::ZERO)
+            .configure_request(move |request| {
+                let mut calls = calls.lock().unwrap();
+                if *calls == 1 {
+                    request.url.set_path("/private");
+                }
+                *calls += 1;
+                Ok(())
+            })
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let (reason, progress) = finished(&result);
+    assert_eq!(reason, FinishReason::PageLimit);
+    assert_eq!(progress.attempted, 1);
+    assert_eq!(progress.queued, 1);
+    for request in fetcher.requests() {
+        assert_ne!(request.url.path(), "/other");
+        requests += usize::from(request.url.path() != "/robots.txt");
+    }
+    assert_eq!(requests, 1);
+}
+
+#[tokio::test]
+async fn skipped_responses_retain_retry_counts() {
+    for skipped_by_handler in [false, true] {
+        let fetcher = FakeFetcher::new().sequence(
+            "https://example.test/",
+            [
+                FakeResponse::new("").status(503),
+                FakeResponse::new("").status(503),
+                FakeResponse::html("done"),
+            ],
+        );
+        struct Skip;
+        #[async_trait]
+        impl CrawlHandler for Skip {
+            async fn page(&self, _: &mut Page) -> spatie_crawler::Result<PageAction> {
+                Ok(PageAction::Skip("application policy".into()))
+            }
+        }
+        let mut builder = Crawler::builder("example.test")
+            .unwrap()
+            .respect_robots(false)
+            .fetcher(fetcher)
+            .retry_delay(Duration::ZERO);
+        builder = if skipped_by_handler {
+            builder.handler(Skip)
+        } else {
+            builder.allowed_mime_types(["image/png"])
+        };
+        let result = events(builder.build().unwrap().crawl()).await;
+        let (_, progress) = finished(&result);
+        assert_eq!(progress.skipped, 1);
+        assert_eq!(progress.attempted, 1);
+        assert_eq!(progress.retries, 2);
+    }
+}
+
+#[tokio::test]
 async fn total_and_execution_page_budgets_survive_reopen_without_concurrency_overshoot() {
     let directory = tempfile::tempdir().unwrap();
     let database = directory.path().join("crawl.sqlite");

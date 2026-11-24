@@ -302,7 +302,7 @@ impl Renderer for NativeBrowserRenderer {
     ) -> Result<FetchResponse> {
         tokio::time::timeout(request.timeout, self.render_page(request, response))
             .await
-            .map_err(|_| rendering("browser rendering deadline exceeded"))?
+            .map_err(|_| Error::Timeout("browser rendering deadline exceeded".into()))?
     }
 }
 
@@ -625,6 +625,6 @@ impl Renderer for CloudflareRenderer {
             response.headers.remove(reqwest::header::CONTENT_LENGTH);
             response.headers.remove(reqwest::header::CONTENT_ENCODING);
             Ok(response)
-        }).await.map_err(|_|rendering("browser rendering service deadline exceeded"))?
+        }).await.map_err(|_| Error::Timeout("browser rendering service deadline exceeded".into()))?
     }
 }

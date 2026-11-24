@@ -185,12 +185,9 @@ async fn cloudflare_limits_errors_and_redirect_policy() {
         CloudflareRenderer::new(server.url.join("slow").unwrap(), "secret-token").unwrap();
     let mut req = request(Url::parse("https://example.com/").unwrap());
     req.timeout = Duration::from_millis(20);
-    assert!(
-        render(&renderer, req)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("deadline")
+    assert_eq!(
+        render(&renderer, req).await.unwrap_err().kind(),
+        spatie_crawler::FailureKind::Timeout
     );
     let renderer =
         CloudflareRenderer::new(server.url.join("final").unwrap(), "secret-token").unwrap();
@@ -328,12 +325,12 @@ async fn native_javascript_wait_headers_isolation_redirects_limits_and_cleanup()
 
     let mut hanging = request(server.url.join("hang").unwrap());
     hanging.timeout = Duration::from_millis(150);
-    assert!(
+    assert_eq!(
         render(&*renderer, hanging.clone())
             .await
             .unwrap_err()
-            .to_string()
-            .contains("deadline")
+            .kind(),
+        spatie_crawler::FailureKind::Timeout
     );
     // A one-slot renderer must release the cancelled context before another page
     // can complete. Repeat with externally dropped futures, not only timeouts.

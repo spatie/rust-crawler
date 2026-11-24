@@ -662,7 +662,7 @@ struct Engine {
 enum Work {
     Page(Box<Page>),
     Failed(Box<CrawlFailure>),
-    Skipped { reason: String, attempted: bool },
+    Skipped { reason: String, attempts: usize },
     Mapped,
 }
 
@@ -858,7 +858,7 @@ impl Engine {
                         Ok(PageAction::Skip(reason)) => {
                             result = Work::Skipped {
                                 reason,
-                                attempted: true,
+                                attempts: page.attempts,
                             }
                         }
                         Err(error) => {
@@ -904,10 +904,11 @@ impl Engine {
                     scheduled -= 1;
                     Outcome::Mapped
                 }
-                Work::Skipped { attempted, .. } => {
-                    if !attempted {
+                Work::Skipped { attempts, .. } => {
+                    if *attempts == 0 {
                         scheduled -= 1;
                     }
+                    self.retries += attempts.saturating_sub(1);
                     Outcome::Skipped
                 }
             };
@@ -1079,7 +1080,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
     if rules.is_some_and(|robot| !robot.allowed(url.url.as_str())) {
         return Work::Skipped {
             reason: "robots.txt".into(),
-            attempted: false,
+            attempts: 0,
         };
     }
     if config.map_only && url.found_on.is_some() && url.resource_type != ResourceType::Sitemap {
@@ -1116,7 +1117,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
         {
             return Work::Skipped {
                 reason: "robots.txt".into(),
-                attempted: false,
+                attempts: attempts - 1,
             };
         }
         if attempts == 1 {
@@ -1239,7 +1240,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
         if response.status == 404 && url.resource_type == ResourceType::Sitemap {
             return Work::Skipped {
                 reason: "sitemap not found".into(),
-                attempted: true,
+                attempts,
             };
         }
         return Work::failed(
@@ -1262,7 +1263,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
     {
         return Work::Skipped {
             reason: "MIME type".into(),
-            attempted: true,
+            attempts,
         };
     }
     let body = response.body.clone();
