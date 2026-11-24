@@ -11,7 +11,7 @@ Add the package and Tokio to your application's `Cargo.toml`:
 
 ```toml
 [dependencies]
-spatie-crawler = "0.2.1"
+spatie-crawler = "0.2.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -24,7 +24,7 @@ Examples hide their Tokio `main` wrapper and event-draining setup. Imports remai
 You can also install the command-line tool:
 
 ```sh
-cargo install spatie-crawler --version 0.2.1 --locked
+cargo install spatie-crawler --version 0.2.2 --locked
 rust-crawler crawl https://example.com --limit 20 --depth 2
 ```
 

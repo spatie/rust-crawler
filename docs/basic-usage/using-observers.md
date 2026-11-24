@@ -65,7 +65,7 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-They will all be called in the order they were added. Callbacks run before events enter the stream. Rust uses closures rather than PHP observer subclasses.
+They will all be called in the order they were added. Callbacks are closures and run before events enter the stream.
 
 ## Async work
 

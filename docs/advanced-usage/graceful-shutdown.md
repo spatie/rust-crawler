@@ -7,7 +7,7 @@ When running the crawler as a long-lived CLI process, you may want to stop it cl
 
 The CLI handles both signals on Unix and Ctrl+C on other platforms.
 
-The library does not register signal handlers. Call `crawl.cancel()` and keep reading until the stream ends. Unlike PHP, cancellation does not wait for in-flight requests to complete normally.
+The library does not register signal handlers. Call `crawl.cancel()` and keep reading until the stream ends. Cancellation interrupts in-flight requests instead of waiting for them to complete normally.
 
 ## Handling Ctrl+C and SIGTERM
 

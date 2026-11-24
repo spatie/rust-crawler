@@ -22,29 +22,29 @@ We highly appreciate you sending us a postcard from your hometown, mentioning wh
 Requires [Rust](https://rustup.rs/) 1.89 or newer and a C compiler for bundled SQLite. Install the published library with Cargo:
 
 ```sh
-cargo add spatie-crawler@0.2.1
+cargo add spatie-crawler@0.2.2
 ```
 
 Add Tokio to run the async examples:
 
 ```toml
 [dependencies]
-spatie-crawler = "0.2.1"
+spatie-crawler = "0.2.2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
-Install the command-line tool with `cargo install spatie-crawler --version 0.2.1 --locked`. To work from this checkout instead, run `cargo build --locked` and `cargo run --locked -- crawl https://example.com --limit 20 --depth 2`.
+Install the command-line tool with `cargo install spatie-crawler --version 0.2.2 --locked`. To work from this checkout instead, run `cargo build --locked` and `cargo run --locked -- crawl https://example.com --limit 20 --depth 2`.
 
 ## Usage
 
-Read the [documentation](docs/_index.md), organized like the PHP crawler's guide:
+Read the [documentation](docs/_index.md):
 
 - [Installation & setup](docs/installation-setup.md)
 - [Basic usage](docs/basic-usage/starting-your-first-crawl.md)
 - [Configuring the crawler](docs/configuring-the-crawler/crawl-behavior.md)
 - [Advanced usage](docs/advanced-usage/rendering-javascript.md)
 
-The guide includes Rust examples, testing, checkpoint recovery and the differences from PHP. See [PARITY.md](PARITY.md) for the API mapping and safety differences.
+The guide includes Rust examples, testing, checkpoint recovery and safety guidance.
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};

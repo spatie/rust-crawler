@@ -17,7 +17,7 @@ The following normalizations are applied:
 - Removing default ports (`:80` for http, `:443` for https)
 - Stripping URL fragments
 
-Unlike the PHP queue, trailing slashes, query ordering and empty query strings remain significant.
+Trailing slashes, query ordering and empty query strings remain significant.
 
 The original URL is preserved on the `CrawlUrl` object and used for HTTP requests and observer notifications. Only the internal deduplication key uses the normalized form.
 
