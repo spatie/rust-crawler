@@ -1,4 +1,4 @@
-# Rust crawler
+# Crawl the web using Rust
 
 [![Latest version on crates.io](https://img.shields.io/crates/v/spatie-crawler.svg?style=flat-square)](https://crates.io/crates/spatie-crawler)
 [![Tests](https://img.shields.io/github/actions/workflow/status/spatie/rust-crawler/ci.yml?branch=main&style=flat-square)](https://github.com/spatie/rust-crawler/actions/workflows/ci.yml)
