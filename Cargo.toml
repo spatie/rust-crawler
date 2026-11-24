@@ -3,11 +3,15 @@ name = "spatie-crawler"
 version = "0.2.1"
 edition = "2024"
 rust-version = "1.89"
+authors = ["Spatie <info@spatie.be>"]
 description = "A customizable, streaming web crawler with durable checkpoints"
 license = "MIT"
 repository = "https://github.com/spatie/rust-crawler"
+documentation = "https://docs.rs/spatie-crawler"
+readme = "README.md"
 keywords = ["crawler", "scraping", "async", "markdown"]
 categories = ["web-programming", "command-line-utilities"]
+include = ["/src/", "/tests/", "/examples/", "/docs/", "/README.md", "/LICENSE.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/PARITY.md", "/Cargo.lock"]
 
 [lib]
 name = "spatie_crawler"
@@ -47,6 +51,11 @@ url = { version = "2.5.9", features = ["serde"] }
 [dev-dependencies]
 axum = "0.8"
 tokio = { version = "1", features = ["test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+# The published 0.2 API predates the skeleton's documentation and Debug lints.
+# Enabling them requires a separate API documentation and secret-redaction review.
 
 [profile.release]
 lto = "thin"

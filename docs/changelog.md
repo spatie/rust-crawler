@@ -3,4 +3,4 @@ title: Changelog
 weight: 9
 ---
 
-All notable changes are documented in the release notes on GitHub. These are currently available to repository collaborators only.
+See the [changelog on GitHub](https://github.com/spatie/rust-crawler/blob/main/CHANGELOG.md) and the [release history](https://github.com/spatie/rust-crawler/releases). These are currently available to repository collaborators only.

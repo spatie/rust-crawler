@@ -1,10 +1,41 @@
 # Rust crawler
 
+[![Latest version on crates.io](https://img.shields.io/crates/v/spatie-crawler.svg?style=flat-square)](https://crates.io/crates/spatie-crawler)
+[![Tests](https://img.shields.io/github/actions/workflow/status/spatie/rust-crawler/ci.yml?branch=main&style=flat-square)](https://github.com/spatie/rust-crawler/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg?style=flat-square)](https://github.com/spatie/rust-crawler/blob/main/LICENSE.md)
+[![Total downloads](https://img.shields.io/crates/d/spatie-crawler.svg?style=flat-square)](https://crates.io/crates/spatie-crawler)
+
 A native Rust web crawler with a builder API, a bounded async event stream, and an optional SQLite checkpoint. Inspired by the customizability of [spatie/crawler](https://github.com/spatie/crawler).
 
 The Cargo package is `spatie-crawler`, the Rust import is `spatie_crawler`, and the executable is `rust-crawler`. This is a standalone project, not a PHP binding. No PHP or Node runtime is required. Optional JavaScript rendering controls an installed Chromium through native Rust CDP; Chromium is not bundled. There is no HTTP API server.
 
-## Documentation
+## Support us
+
+[<img src="https://spatie.be/github-ad-image/crawler.jpg" alt="Support Spatie's open source work" width="419px" />](https://spatie.be/github-ad-click/crawler)
+
+We invest a lot of resources into creating [best in class open source packages](https://spatie.be/open-source). You can support us by [buying one of our paid products](https://spatie.be/open-source/support-us).
+
+We highly appreciate you sending us a postcard from your hometown, mentioning which of our package(s) you are using. You'll find our address on [our contact page](https://spatie.be/about-us). We publish all received postcards on [our virtual postcard wall](https://spatie.be/open-source/postcards).
+
+## Installation
+
+Requires [Rust](https://rustup.rs/) 1.89 or newer and a C compiler for bundled SQLite. Install the published library with Cargo:
+
+```sh
+cargo add spatie-crawler@0.2.1
+```
+
+Add Tokio to run the async examples:
+
+```toml
+[dependencies]
+spatie-crawler = "0.2.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+Install the command-line tool with `cargo install spatie-crawler --version 0.2.1 --locked`. To work from this checkout instead, run `cargo build --locked` and `cargo run --locked -- crawl https://example.com --limit 20 --depth 2`.
+
+## Usage
 
 Read the [documentation](docs/_index.md), organized like the PHP crawler's guide:
 
@@ -13,26 +44,7 @@ Read the [documentation](docs/_index.md), organized like the PHP crawler's guide
 - [Configuring the crawler](docs/configuring-the-crawler/crawl-behavior.md)
 - [Advanced usage](docs/advanced-usage/rendering-javascript.md)
 
-The guide includes Rust examples, testing, checkpoint recovery and the differences from PHP. It describes the current source; it does not assume a crates.io release or a published documentation website.
-
-## Get started
-
-From this project's root, with [Rust](https://rustup.rs/) installed:
-
-```sh
-cargo build --locked
-cargo run --locked -- crawl https://example.com --limit 20 --depth 2
-```
-
-To use the local checkout from another Rust project:
-
-```toml
-[dependencies]
-spatie-crawler = { path = "../rust-crawler" }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-```
-
-No crates.io publication is assumed by these instructions.
+The guide includes Rust examples, testing, checkpoint recovery and the differences from PHP. See [PARITY.md](PARITY.md) for the API mapping and safety differences.
 
 ```rust,no_run
 use spatie_crawler::{CrawlEvent, Crawler};
@@ -73,7 +85,7 @@ Events are `Started`, `Page`, `Failed`, `Skipped`, `Discovered`, `MalformedUrl`,
 
 `page.body` is cheaply cloneable `bytes::Bytes`; `page.text()` borrows valid UTF-8 and replaces invalid sequences only when needed. `page.dom()` parses a queryable `scraper::Html` on demand. Retain that DOM if you need multiple queries. JSON bodies are strings for valid UTF-8 and `{"base64":"..."}` otherwise. Header values are arrays, preserving repeated and non-text values.
 
-## Customize a crawl
+### Customize a crawl
 
 Use closures for URL policy, request mutation, and event observation. This function builds a crawler that you can start with `.crawl()`:
 
@@ -188,7 +200,7 @@ The native renderer reuses one Chromium process with bounded, isolated incognito
 
 `CloudflareRenderer::new(endpoint, token)` supports Cloudflare's `/content` response and compatible `{content,url}` gateways. Its network safety belongs to that service. Endpoint redirects are refused; credentials are not included in diagnostics.
 
-## Checkpoints, cancellation, and output
+### Checkpoints, cancellation, and output
 
 `MemoryStore` is the default. It keeps both queued and visited URLs in memory, so memory usage grows with discoveries even though the event channel is bounded. `SqliteStore` keeps the frontier and deduplication set on disk:
 
@@ -220,7 +232,7 @@ To resume, reopen the same checkpoint with the same seed and start a new crawler
 
 **A durable frontier is not durable output.** Stores commit completion and discoveries before emitting page events. A crash can therefore leave a completed URL without an output event, and an interrupted in-flight fetch may run again. Neither events nor observers provide exactly-once delivery, output acknowledgements, or a durable page archive. Persist outputs separately; applications requiring atomic output delivery need their own storage protocol rather than treating JSONL as an acknowledged queue.
 
-## Defaults and limits
+### Defaults and limits
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -248,7 +260,7 @@ The built-in HTTP transport has a 10-hop redirect limit, a 10-second connect tim
 
 Transfer statistics report total and redirect elapsed time, final remote socket, decoded downloaded body bytes, and GET upload-body bytes. DNS/TCP/TLS/exact wire-first-byte fields are `None` with the default reqwest transport, not fabricated zeroes. Download speed is decoded bytes divided by total elapsed time, not curl's wire-speed statistic. Detailed curl phase timings and exact request-wire byte counts are a remaining measurement difference from PHP; a custom fetcher can populate phase fields.
 
-## Network safety
+### Network safety
 
 The built-in `HttpFetcher` accepts only HTTP(S) URLs without embedded credentials. It rejects private, loopback, link-local, and other non-public destinations by default, checking IP literals and every resolved address. Redirects must pass crawl policy and destination checks. If any resolved address is forbidden, resolution fails. Environment proxy settings are disabled.
 
@@ -273,7 +285,7 @@ This opt-in is not an unrestricted-network switch. Link-local, unspecified, mult
 
 These controls are not an isolation boundary for arbitrary hostile workloads. Custom fetchers/renderers, proxies, and browser subresources need their own SSRF and size controls. Use OS/network isolation when crawling untrusted targets. Respect site terms, robots directives, and rate limits.
 
-## CLI
+### CLI
 
 ```sh
 # Stream crawl events as JSONL.
@@ -303,7 +315,7 @@ rust-crawler crawl https://example.com --include '/docs' --exclude '/archive' \
 
 Run `cargo install --locked --path .` to install the binary from the checkout, or replace `rust-crawler` with `cargo run --locked --` in these commands. `crawl` emits JSONL events on stdout by default; diagnostics go to stderr. Use `--help` on each subcommand for its options. `--allow-private` enables private-network access for trusted local targets; `--ignore-robots` disables robots enforcement. Neither should be a default for crawling user-supplied URLs. A checkpoint does not make `--out` durable or exactly-once; manage output files independently when resuming.
 
-## Development
+## Testing
 
 ```sh
 cargo fmt --all -- --check
@@ -344,6 +356,26 @@ A local Linux fixture with 1,000 HTML pages of about 68 KB each, up to ten links
 Both streamed the same 1,000 distinct URL identities and completed without failures. Robots, retries, rendering, Markdown and persistence were disabled in both; the fixture used plain HTTP without compression. RSS includes each crawler's runtime, but excludes the shared fixture server. This is a single synthetic static-site workload, not a production guarantee or a Firecrawl comparison. Network latency, rendering, content extraction, persistence and a much larger frontier need separate measurements.
 
 The benchmark exposed unnecessary timer waits in zero-delay pacing; a virtual-time regression test checks that ready requests add no pacing time. SQLite storage bounds the in-memory frontier, not the entire process; the default memory store still retains discovered URL identities, but drops completed payload/provenance. The implementation is Rust; the bundled SQLite dependency compiles SQLite's C implementation.
+
+## Changelog
+
+See [CHANGELOG.md](https://github.com/spatie/rust-crawler/blob/main/CHANGELOG.md).
+
+## Contributing
+
+See [CONTRIBUTING.md](https://github.com/spatie/rust-crawler/blob/main/CONTRIBUTING.md) and the [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/).
+
+Using an AI coding agent? Load Apollo's [rust-best-practices skill](https://github.com/apollographql/skills/tree/main/skills/rust-best-practices) when writing or reviewing code in this package.
+
+## Security Vulnerabilities
+
+Report vulnerabilities privately using the instructions in [SECURITY.md](https://github.com/spatie/rust-crawler/blob/main/SECURITY.md). Read [network safety](#network-safety) before crawling untrusted targets.
+
+## Credits
+
+- [Freek Van der Herten](https://github.com/freekmurze)
+- [All contributors](https://github.com/spatie/rust-crawler/graphs/contributors)
+- [PHP crawler contributors](https://github.com/spatie/crawler/graphs/contributors)
 
 ## License
 
