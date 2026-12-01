@@ -142,6 +142,8 @@ struct Config {
     max_origins: usize,
 }
 
+/// Configure a crawl, then validate the settings with [`Self::build`].
+#[must_use = "build the configured crawler before starting a crawl"]
 pub struct CrawlerBuilder {
     config: Config,
     error: Option<Error>,
@@ -149,6 +151,7 @@ pub struct CrawlerBuilder {
 
 /// Configured engine. Consumed by `crawl` so a scheduler cannot accidentally be
 /// started twice on the same instance. Custom shared stores require the same care.
+#[must_use = "call crawl to start the configured crawler"]
 pub struct Crawler {
     config: Config,
 }
@@ -608,6 +611,7 @@ impl CrawlerBuilder {
 
 /// A bounded asynchronous event stream. Call `cancel` and keep draining to receive
 /// the final checkpoint/progress event. `cancellation_token` works across tasks.
+#[must_use = "drain the event stream; dropping it cancels the crawl"]
 pub struct Crawl {
     receiver: mpsc::Receiver<CrawlEvent>,
     cancellation: CancellationToken,

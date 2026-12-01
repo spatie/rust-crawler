@@ -44,6 +44,7 @@ pub struct RenderOptions {
 /// There is intentionally no implicit/default network-security opt-in. `max_bytes`
 /// limits captured HTML, not total browser memory or downloaded subresources.
 /// Extra request headers are applied only to the original request's origin.
+#[must_use]
 pub struct NativeBrowserRenderer {
     executable: Option<PathBuf>,
     options: RenderOptions,

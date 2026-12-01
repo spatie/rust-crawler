@@ -422,6 +422,22 @@ async fn async_middleware_composes_in_order_and_can_short_circuit_without_networ
     );
 }
 
+#[test]
+fn response_text_borrows_utf8_and_replaces_invalid_bytes() {
+    use std::borrow::Cow;
+
+    let response = FetchResponse::new(Url::parse("https://fixture.test/").unwrap(), 200, "café");
+    assert!(matches!(response.text(), Cow::Borrowed("café")));
+
+    let binary = FetchResponse::new(
+        Url::parse("https://fixture.test/").unwrap(),
+        200,
+        vec![b'a', 0xff, b'b'],
+    );
+    assert_eq!(binary.text(), "a\u{fffd}b");
+    assert_eq!(binary.body.as_ref(), &[b'a', 0xff, b'b']);
+}
+
 #[tokio::test]
 async fn fake_exact_glob_repeat_sequence_and_unmatched_requests_are_explicit() {
     let fetcher = FakeFetcher::new()

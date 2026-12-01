@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashSet,
     net::{IpAddr, SocketAddr},
     sync::Arc,
@@ -57,7 +58,7 @@ pub struct FetchResponse {
 /// Lossless serde support for headers, including JSON's non-text values.
 /// Values are arrays of strings or byte arrays; unlike `http-serde`, non-text
 /// values are not silently discarded when the serializer is human-readable.
-pub mod header_map {
+pub(crate) mod header_map {
     use std::collections::BTreeMap;
 
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
@@ -161,8 +162,9 @@ impl FetchResponse {
             .unwrap_or("")
     }
 
-    pub fn text(&self) -> String {
-        String::from_utf8_lossy(&self.body).into_owned()
+    /// Borrow valid UTF-8, allocating only to replace invalid byte sequences.
+    pub fn text(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.body)
     }
 
     pub fn dom(&self) -> scraper::Html {
@@ -249,6 +251,7 @@ impl HttpFetcher {
     }
 }
 
+#[must_use = "build the configured HTTP fetcher before using it"]
 pub struct HttpFetcherBuilder {
     allow_private: bool,
     max_redirects: usize,

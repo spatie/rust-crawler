@@ -16,6 +16,7 @@ use url::Url;
 use crate::{Error, FetchRequest, FetchResponse, Fetcher, Result};
 
 #[derive(Clone, Debug)]
+#[must_use]
 pub struct FakeResponse {
     status: u16,
     body: Bytes,
@@ -128,6 +129,7 @@ struct State {
 
 /// Clones share route sequences and recorded requests. Never falls back to HTTP.
 #[derive(Clone, Default)]
+#[must_use]
 pub struct FakeFetcher {
     state: Arc<Mutex<State>>,
 }

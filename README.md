@@ -7,7 +7,7 @@
 
 A native Rust web crawler with a builder API, a bounded async event stream, and an optional SQLite checkpoint. Inspired by the customizability of [spatie/crawler](https://github.com/spatie/crawler).
 
-The Cargo package is `spatie-crawler`, the Rust import is `spatie_crawler`, and the executable is `rust-crawler`. This is a standalone project, not a PHP binding. No PHP or Node runtime is required. Optional JavaScript rendering controls an installed Chromium through native Rust CDP; Chromium is not bundled. There is no HTTP API server.
+The Cargo package is `spatie-crawler`, the Rust import is `spatie_crawler`, and the executable is `rust-crawler`. Optional JavaScript rendering controls an installed Chromium through native Rust CDP; Chromium is not bundled.
 
 ## Support us
 
@@ -196,7 +196,7 @@ fn javascript_crawler() -> spatie_crawler::Result<Crawler> {
 
 The native renderer reuses one Chromium process with bounded, isolated incognito contexts. Cookies and local storage do not carry across pages. Set `CHROME_PATH` or call `.executable(...)` to select Chromium. The OS sandbox stays enabled by default. Options include selector/expression waits, a post-load delay, initialization scripts and post-wait JavaScript. `RenderMode::Always` renders HTML responses, `Never` bypasses rendering, and `Auto` uses a conservative script/empty-body heuristic or challenge status. Auto is not a guarantee of detecting every JavaScript-dependent page. Registering a renderer defaults to Always unless you explicitly set a mode. Adapters retain the HTTP fetch's status and transfer statistics; rendering does not turn a failed HTTP response into a successful one.
 
-**Native rendering is trusted-network-only.** Chromium subresources, scripts, frames, workers and WebSockets can reach its host network. Main-navigation policy interception is not an SSRF firewall. Captured HTML limits do not bound browser RAM or subresource downloads. Isolate Chromium's network at the OS/container boundary before using untrusted targets. This deliberately does not claim Firecrawl's guarded browser-proxy behavior.
+**Native rendering is trusted-network-only.** Chromium subresources, scripts, frames, workers and WebSockets can reach its host network. Main-navigation policy interception is not an SSRF firewall. Captured HTML limits do not bound browser RAM or subresource downloads. Isolate Chromium's network at the OS/container boundary before using untrusted targets.
 
 `CloudflareRenderer::new(endpoint, token)` supports Cloudflare's `/content` response and compatible `{content,url}` gateways. Its network safety belongs to that service. Endpoint redirects are refused; credentials are not included in diagnostics.
 
@@ -258,7 +258,7 @@ The built-in HTTP transport has a 10-hop redirect limit, a 10-second connect tim
 
 `AdaptiveThrottle::default()` adds latency-aware per-origin pacing, clamped to 50 ms through 5 seconds, with doubling on HTTP 429/5xx. `AdaptiveThrottle::new(min, max)` changes those bounds. Tracked origins are bounded; overflow origins share a conservative pacing lane. It composes with fixed delay and robots Crawl-delay.
 
-Transfer statistics report total and redirect elapsed time, final remote socket, decoded downloaded body bytes, and GET upload-body bytes. DNS/TCP/TLS/exact wire-first-byte fields are `None` with the default reqwest transport, not fabricated zeroes. Download speed is decoded bytes divided by total elapsed time, not curl's wire-speed statistic. Detailed curl phase timings and exact request-wire byte counts are a remaining measurement difference from PHP; a custom fetcher can populate phase fields.
+Transfer statistics report total and redirect elapsed time, final remote socket, decoded downloaded body bytes, and GET upload-body bytes. DNS/TCP/TLS/exact wire-first-byte fields are `None` with the default reqwest transport. Download speed is decoded bytes divided by total elapsed time. A custom fetcher can populate the connection-phase fields when its transport exposes them.
 
 ### Network safety
 
@@ -344,19 +344,6 @@ The workflow uses GitHub OIDC to get a short-lived publishing token. No crates.i
 
 To release, update `package.version` in `Cargo.toml` and run `cargo check --locked`. If Cargo reports that the lockfile needs updating, run `cargo check` to update `Cargo.lock`. Commit both files, push to `main`, and wait for CI to pass. Then create and push the matching tag, for example `v0.2.0`. Pushing that tag authorizes publication of that version; published crate versions cannot be overwritten.
 
-### Initial performance measurement
-
-A local Linux fixture with 1,000 HTML pages of about 68 KB each, up to ten links per page and concurrency 10 produced these medians over three alternating measured runs after one warmup each:
-
-| Engine | Wall time | Peak process RSS |
-| --- | --- | --- |
-| Rust release build, memory store | 0.181 s | 14,328 KiB |
-| PHP 8.4.27, Guzzle 7, array queue | 0.955 s | 48,756 KiB |
-
-Both streamed the same 1,000 distinct URL identities and completed without failures. Robots, retries, rendering, Markdown and persistence were disabled in both; the fixture used plain HTTP without compression. RSS includes each crawler's runtime, but excludes the shared fixture server. This is a single synthetic static-site workload, not a production guarantee or a Firecrawl comparison. Network latency, rendering, content extraction, persistence and a much larger frontier need separate measurements.
-
-The benchmark exposed unnecessary timer waits in zero-delay pacing; a virtual-time regression test checks that ready requests add no pacing time. SQLite storage bounds the in-memory frontier, not the entire process; the default memory store still retains discovered URL identities, but drops completed payload/provenance. The implementation is Rust; the bundled SQLite dependency compiles SQLite's C implementation.
-
 ## Changelog
 
 See [CHANGELOG.md](https://github.com/spatie/rust-crawler/blob/main/CHANGELOG.md).
@@ -379,4 +366,4 @@ Report vulnerabilities privately using the instructions in [SECURITY.md](https:/
 
 ## License
 
-MIT. See [LICENSE.md](LICENSE.md). This project does not contain copied Firecrawl code.
+MIT. See [LICENSE.md](LICENSE.md).

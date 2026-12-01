@@ -57,6 +57,12 @@ unsafe_code = "forbid"
 # The published 0.2 API predates the skeleton's documentation and Debug lints.
 # Enabling them requires a separate API documentation and secret-redaction review.
 
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+return_self_not_must_use = "warn"
+redundant_clone = "warn"
+needless_collect = "warn"
+
 [profile.release]
 lto = "thin"
 strip = true

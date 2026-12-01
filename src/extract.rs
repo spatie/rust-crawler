@@ -87,6 +87,7 @@ pub trait Extractor: Send + Sync {
 /// By default, discovers page links only; Markdown and main-content filtering
 /// are opt-in. Repeated include selectors form a union, as do exclusions.
 #[derive(Clone, Debug, Default)]
+#[must_use]
 pub struct HtmlExtractor {
     markdown: bool,
     only_main_content: bool,
