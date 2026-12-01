@@ -130,3 +130,27 @@ async fn delayed_executor_does_not_release_all_waiters_in_a_burst() {
         assert!(pair[1] - pair[0] >= delay);
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_wait_releases_its_slot_without_resetting_origin_pacing() {
+    let delay = Duration::from_secs(10);
+    let throttle = Arc::new(AdaptiveThrottle::new(delay, delay).unwrap());
+    let origin = url("a.test");
+    throttle.wait(&origin).await;
+
+    let waiting = {
+        let throttle = throttle.clone();
+        let origin = origin.clone();
+        tokio::spawn(async move { throttle.wait(&origin).await })
+    };
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(3)).await;
+    waiting.abort();
+    assert!(waiting.await.unwrap_err().is_cancelled());
+
+    let start = Instant::now();
+    tokio::time::timeout(delay * 2, throttle.wait(&origin))
+        .await
+        .unwrap();
+    assert_eq!(start.elapsed(), Duration::from_secs(7));
+}
