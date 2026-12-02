@@ -28,7 +28,7 @@ clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 globset = "0.4"
 html5ever = "0.35"
-htmd = "0.5"
+htmd = "0.6"
 httpdate = "1"
 lol_html = "2.9"
 quick-xml = { version = "0.41", features = ["serialize"] }
