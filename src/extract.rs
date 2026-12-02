@@ -583,8 +583,8 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
             ResolveResult::Unbound => true,
             ResolveResult::Bound(ns) => matches!(
                 ns.as_ref(),
-                b"http://www.sitemaps.org/schemas/sitemap/0.9"
-                    | b"https://www.sitemaps.org/schemas/sitemap/0.9"
+                "http://www.sitemaps.org/schemas/sitemap/0.9"
+                    | "https://www.sitemaps.org/schemas/sitemap/0.9"
             ),
             ResolveResult::Unknown(_) => false,
         };
@@ -592,20 +592,20 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
             Event::Start(element) => {
                 let local = element.local_name();
                 let name = if sitemap_namespace {
-                    local.as_ref().to_vec()
+                    local.as_ref().to_owned()
                 } else {
-                    Vec::new()
+                    String::new()
                 };
-                if stack.is_empty() && !matches!(name.as_slice(), b"urlset" | b"sitemapindex") {
+                if stack.is_empty() && !matches!(name.as_str(), "urlset" | "sitemapindex") {
                     return Ok(document);
                 }
                 if stack.is_empty() {
                     document.is_sitemap = true;
                 }
-                if name == b"loc"
+                if name == "loc"
                     && stack.len() == 2
-                    && ((stack[0] == b"urlset" && stack[1] == b"url")
-                        || (stack[0] == b"sitemapindex" && stack[1] == b"sitemap"))
+                    && ((stack[0] == "urlset" && stack[1] == "url")
+                        || (stack[0] == "sitemapindex" && stack[1] == "sitemap"))
                 {
                     location = Some(String::new());
                 }
@@ -613,25 +613,18 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
             }
             Event::Empty(element) if stack.is_empty() => {
                 document.is_sitemap = sitemap_namespace
-                    && matches!(element.local_name().as_ref(), b"urlset" | b"sitemapindex");
+                    && matches!(element.local_name().as_ref(), "urlset" | "sitemapindex");
                 return Ok(document);
             }
             Event::Text(text) if stack.len() == 3 && location.is_some() => {
-                let text = text
-                    .xml11_content()
-                    .map_err(|e| Error::Extraction(e.to_string()))?;
+                let text = text.xml11_content();
                 location.as_mut().unwrap().push_str(&text);
             }
             Event::CData(text) if stack.len() == 3 && location.is_some() => {
-                let text = text
-                    .decode()
-                    .map_err(|e| Error::Extraction(e.to_string()))?;
-                location.as_mut().unwrap().push_str(&text);
+                location.as_mut().unwrap().push_str(text.as_ref());
             }
             Event::GeneralRef(reference) if stack.len() == 3 && location.is_some() => {
-                let name = reference
-                    .decode()
-                    .map_err(|e| Error::Extraction(e.to_string()))?;
+                let name = reference.as_ref();
                 let escaped = format!("&{name};");
                 let text = quick_xml::escape::unescape(&escaped)
                     .map_err(|e| Error::Extraction(e.to_string()))?;
@@ -647,7 +640,7 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
                         &mut seen,
                         resolve_http_url(base_url, value.trim()),
                         value.trim(),
-                        if stack[0] == b"sitemapindex" {
+                        if stack[0] == "sitemapindex" {
                             ResourceType::Sitemap
                         } else {
                             ResourceType::Link

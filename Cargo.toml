@@ -31,7 +31,7 @@ html5ever = "0.35"
 htmd = "0.6"
 httpdate = "1"
 lol_html = "2.9"
-quick-xml = { version = "0.41", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "gzip", "brotli", "deflate", "stream", "cookies", "json"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
