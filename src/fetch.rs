@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use reqwest::{
     Client,
     cookie::Jar,
-    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION},
+    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION, USER_AGENT},
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,10 @@ pub struct FetchRequest {
     pub body_policy: ResponseBodyPolicy,
     pub timeout: Duration,
     pub redirect_policy: Arc<dyn CrawlPolicy>,
+    /// URLs that may receive credentials: request headers other than
+    /// `User-Agent`, Basic authentication and default query parameters.
+    /// Checked for the initial URL and again for every redirect hop.
+    pub credential_policy: Arc<dyn CrawlPolicy>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -303,7 +307,8 @@ impl HttpFetcherBuilder {
         self
     }
 
-    /// Applied only to the original origin. Explicit request authorization wins.
+    /// Applied only to URLs that the request's credential policy admits, on
+    /// every redirect hop. Explicit request authorization wins.
     pub fn basic_auth(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.basic_auth = Some((username.into(), password.into()));
         self
@@ -316,12 +321,23 @@ impl HttpFetcherBuilder {
     }
 
     /// Add a Set-Cookie string scoped to a URL, using reqwest's cookie rules.
+    /// A cookie for an `https` URL is marked `Secure`, so it is never sent over http.
     pub fn cookie(self, url: &Url, cookie: &str) -> Self {
-        self.cookie_jar.add_cookie_str(cookie, url);
+        let secure = cookie
+            .split(';')
+            .skip(1)
+            .any(|attribute| attribute.trim().eq_ignore_ascii_case("secure"));
+        if url.scheme() == "https" && !secure {
+            self.cookie_jar
+                .add_cookie_str(&format!("{cookie}; Secure"), url);
+        } else {
+            self.cookie_jar.add_cookie_str(cookie, url);
+        }
         self
     }
 
-    /// Defaults apply to the initial URL only; existing URL keys always win.
+    /// Defaults apply to the initial URL only, when the request's credential
+    /// policy admits it; existing URL keys always win.
     pub fn query_parameters<K, V>(mut self, parameters: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<String>,
@@ -436,23 +452,39 @@ impl Fetcher for HttpTransport {
             let started = Instant::now();
             let mut redirect_ms = 0;
             let mut url = request.url.clone();
-            let explicit_keys: HashSet<String> =
-                url.query_pairs().map(|(key, _)| key.into_owned()).collect();
-            for (key, value) in &self.query_defaults {
-                if !explicit_keys.contains(key) {
-                    url.query_pairs_mut().append_pair(key, value);
+            if request.credential_policy.should_crawl(&url) {
+                let explicit_keys: HashSet<String> =
+                    url.query_pairs().map(|(key, _)| key.into_owned()).collect();
+                for (key, value) in &self.query_defaults {
+                    if !explicit_keys.contains(key) {
+                        url.query_pairs_mut().append_pair(key, value);
+                    }
                 }
             }
             let origin = request.url.origin();
             let mut redirects = Vec::new();
-            let mut headers = request.headers.clone();
-            if let Some(authorization) = &self.authorization {
-                headers
-                    .entry(AUTHORIZATION)
-                    .or_insert(authorization.clone());
-            }
             loop {
                 validate_url(&url)?;
+                // Credentials are decided again for every hop, so a redirect to a
+                // host without them, or to http on an https crawl, gets none.
+                let mut headers = HeaderMap::new();
+                if request.credential_policy.should_crawl(&url) {
+                    headers.clone_from(&request.headers);
+                    if let Some(authorization) = &self.authorization {
+                        headers
+                            .entry(AUTHORIZATION)
+                            .or_insert(authorization.clone());
+                    }
+                } else if let Some(user_agent) = request.headers.get(USER_AGENT) {
+                    headers.insert(USER_AGENT, user_agent.clone());
+                }
+                // Standard credentials never cross origins, even when a custom
+                // credential policy admits the destination.
+                if url.origin() != origin {
+                    headers.remove(AUTHORIZATION);
+                    headers.remove(reqwest::header::COOKIE);
+                    headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+                }
                 // IP literals bypass reqwest's resolver, so check them here too.
                 if let Some(host) = url.host() {
                     let ip = match host {
@@ -469,7 +501,7 @@ impl Fetcher for HttpTransport {
                 let response = self
                     .client
                     .get(url.clone())
-                    .headers(headers.clone())
+                    .headers(headers)
                     .send()
                     .await
                     .map_err(request_error)?;
@@ -488,11 +520,6 @@ impl Fetcher for HttpTransport {
                         .map_err(|e| Error::Request(e.to_string()))?;
                     if !request.redirect_policy.should_crawl(&next) {
                         return Err(Error::Policy("redirect refused by crawl policy".into()));
-                    }
-                    if next.origin() != origin {
-                        headers.remove(reqwest::header::AUTHORIZATION);
-                        headers.remove(reqwest::header::COOKIE);
-                        headers.remove(reqwest::header::PROXY_AUTHORIZATION);
                     }
                     redirects.push(next.clone());
                     url = next;

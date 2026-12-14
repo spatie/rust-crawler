@@ -128,3 +128,99 @@ async fn exclusions_and_robots_see_percent_encoded_letters_decoded() {
         .collect();
     assert_eq!(paths, ["/robots.txt", "/", "/ok"]);
 }
+
+fn authorization_by_url(fetcher: &FakeFetcher) -> Vec<(String, Option<String>, Option<String>)> {
+    fetcher
+        .requests()
+        .iter()
+        .map(|request| {
+            let header = |name| {
+                request
+                    .headers
+                    .get(name)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned)
+            };
+            (
+                request.url.to_string(),
+                header("authorization"),
+                header("x-api-key"),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn credentials_only_reach_the_crawled_site_and_never_over_http() {
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/",
+            FakeResponse::html(
+                "<a href='https://other.test/'>other</a><a href='http://example.test/plain'>plain</a>",
+            ),
+        )
+        .route("*", FakeResponse::html("page"));
+    events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher.clone())
+            .respect_robots(false)
+            .allow_external_links(true)
+            .bearer_token("secret")
+            .header("x-api-key", "key")
+            .user_agent("TestAgent")
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let mut requests = authorization_by_url(&fetcher);
+    requests.sort();
+    assert_eq!(
+        requests,
+        [
+            ("http://example.test/plain".into(), None, None),
+            (
+                "https://example.test/".into(),
+                Some("Bearer secret".into()),
+                Some("key".into())
+            ),
+            ("https://other.test/".into(), None, None),
+        ]
+    );
+    assert!(
+        fetcher
+            .requests()
+            .iter()
+            .all(|request| request.headers["user-agent"] == "TestAgent")
+    );
+}
+
+#[tokio::test]
+async fn credentials_can_be_sent_to_named_hosts() {
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/",
+            FakeResponse::html("<a href='https://api.example.test/'>api</a>"),
+        )
+        .route("*", FakeResponse::html("page"));
+    events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher.clone())
+            .respect_robots(false)
+            .include_subdomains(false)
+            .allow_external_links(true)
+            .bearer_token("secret")
+            .send_credentials_to_hosts(["API.example.test"])
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    assert!(
+        authorization_by_url(&fetcher)
+            .iter()
+            .all(|(_, authorization, _)| authorization.as_deref() == Some("Bearer secret"))
+    );
+}

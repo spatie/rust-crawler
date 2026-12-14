@@ -78,7 +78,7 @@ The `connect_timeout` method sets the maximum amount of time to wait while tryin
 
 When crawling sites that require authentication, you can use the `basic_auth` or `bearer_token` methods.
 
-The `basic_auth` method configures HTTP Basic authentication for all requests.
+The `basic_auth` method configures HTTP Basic authentication for the requests to the crawled site.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
@@ -129,7 +129,29 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-Authentication also reaches robots.txt. Widening host scope can leak credentials.
+Authentication also reaches robots.txt.
+
+### Which hosts receive credentials
+
+Headers set with `header` or `bearer_token`, `basic_auth` and `query_parameters` are only sent to the crawled site: the seed's host, plus the hosts that `match_www` and `include_subdomains` add. Pages on other hosts, whether a link or a redirect leads there, are requested without them, also with `allow_external_links(true)`. This is checked again for every redirect hop. When the seed uses `https`, they are not sent over plain `http` either, and cookies passed to `cookie` for an `https` URL are marked `Secure`. The `User-Agent` is no secret, so every host receives it.
+
+If your credentials are also meant for other hosts, name them with `send_credentials_to_hosts`.
+
+```rust,no_run
+use spatie_crawler::Crawler;
+
+# #[tokio::main]
+# async fn main() -> Result<(), Box<dyn std::error::Error>> {
+let mut crawl = Crawler::builder("https://example.com")?
+    .bearer_token("your-api-token")
+    .allow_external_links(true)
+    .send_credentials_to_hosts(["api.example.com", "cdn.example.com"])
+    .build()?
+    .crawl();
+# while crawl.next().await.is_some() {}
+# Ok(())
+# }
+```
 
 ## TLS verification
 
@@ -200,7 +222,7 @@ An explicit proxy requires `allow_private_networks(true)`. Only use a trusted pr
 
 ## Cookies
 
-You can send cookies with every matching request using the `cookie` method. This is useful when you need to crawl a site that requires a session cookie or other cookie based authentication. The built-in transport also stores response cookies by default.
+You can send cookies with every matching request using the `cookie` method. A cookie for an `https` URL is marked `Secure`, so it is never sent over `http`. This is useful when you need to crawl a site that requires a session cookie or other cookie based authentication. The built-in transport also stores response cookies by default.
 
 Add `url = "2"` for this example.
 
@@ -232,7 +254,7 @@ Keep credentials out of source control, output and logs.
 
 ## Query parameters
 
-You can append default query parameters to every initial request the crawler makes using the `query_parameters` method. This is useful for passing API keys or other parameters that need to be present on every request. Existing keys win. Prefer headers for secrets.
+You can append default query parameters to the initial requests for the crawled site using the `query_parameters` method. This is useful for passing API keys or other parameters that need to be present on every request to that site. Existing keys win. Prefer headers for secrets.
 
 ```rust,no_run
 use spatie_crawler::{Crawler, HttpFetcher};
@@ -403,6 +425,6 @@ Response bodies are read in chunks, then retained within the [size cap](handling
 
 Private and loopback destinations require `allow_private_networks(true)`; some reserved destinations remain blocked. This is not isolation for hostile workloads.
 
-Redirect targets must pass crawl policy, but get no robots checks or pacing. Standard authorization and cookies are stripped across origins; custom secrets are not.
+Redirect targets must pass crawl policy, but get no robots checks or pacing. Credentials only go to the [crawled site](#which-hosts-receive-credentials), checked on every hop. Standard authorization and cookie headers are also stripped across origins.
 
 See also [browser safety](../advanced-usage/rendering-javascript.md#browser-safety).

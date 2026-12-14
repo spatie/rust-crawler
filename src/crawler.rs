@@ -119,16 +119,7 @@ impl CrawlPolicy for Scope {
         if self.always(url) {
             return true;
         }
-        let base = self.seed.host_str().unwrap_or("");
-        let host = url.host_str().unwrap_or("");
-        let base_without_www = base.strip_prefix("www.").unwrap_or(base);
-        let host_without_www = host.strip_prefix("www.").unwrap_or(host);
-        let same_host = host == base || (self.match_www && host_without_www == base_without_www);
-        let subdomain = self.subdomains
-            && host_without_www
-                .strip_suffix(base_without_www)
-                .is_some_and(|prefix| prefix.ends_with('.'));
-        (self.external || same_host || subdomain)
+        (self.external || site_host(&self.seed, url, self.match_www, self.subdomains))
             && !self
                 .excludes
                 .iter()
@@ -142,6 +133,44 @@ impl CrawlPolicy for Scope {
                 .policy
                 .as_ref()
                 .is_none_or(|policy| policy.should_crawl(url))
+    }
+}
+
+/// Whether a URL's host is the seed's, or one that `match_www` or
+/// `include_subdomains` admits.
+fn site_host(seed: &Url, url: &Url, match_www: bool, subdomains: bool) -> bool {
+    let base = seed.host_str().unwrap_or("");
+    let host = url.host_str().unwrap_or("");
+    let base_without_www = base.strip_prefix("www.").unwrap_or(base);
+    let host_without_www = host.strip_prefix("www.").unwrap_or(host);
+    let same_host = host == base || (match_www && host_without_www == base_without_www);
+    let subdomain = subdomains
+        && host_without_www
+            .strip_suffix(base_without_www)
+            .is_some_and(|prefix| prefix.ends_with('.'));
+    same_host || subdomain
+}
+
+/// Credentials go only to the crawled site and the hosts named with
+/// `send_credentials_to_hosts`, never over http when the seed uses https.
+/// Widening crawl scope with `allow_external_links` does not widen this.
+struct CredentialScope {
+    seed: Url,
+    match_www: bool,
+    subdomains: bool,
+    hosts: Vec<String>,
+}
+
+impl CrawlPolicy for CredentialScope {
+    fn should_crawl(&self, url: &Url) -> bool {
+        if !matches!(url.scheme(), "http" | "https")
+            || (self.seed.scheme() == "https" && url.scheme() != "https")
+        {
+            return false;
+        }
+        let host = url.host_str().unwrap_or("");
+        self.hosts.iter().any(|allowed| allowed == host)
+            || site_host(&self.seed, url, self.match_www, self.subdomains)
     }
 }
 
@@ -165,6 +194,8 @@ struct Config {
     retry_delay: Duration,
     retry_backoff: Option<RetryBackoff>,
     headers: HeaderMap,
+    credential_hosts: Vec<String>,
+    credentials: Arc<dyn CrawlPolicy>,
     user_agent: String,
     mime_types: Vec<String>,
     fetcher: Arc<dyn Fetcher>,
@@ -263,6 +294,8 @@ impl Crawler {
                 retry_delay: Duration::from_millis(500),
                 retry_backoff: None,
                 headers,
+                credential_hosts: Vec::new(),
+                credentials: Arc::new(|_: &Url| false),
                 user_agent,
                 mime_types: Vec::new(),
                 fetcher: Arc::new(HttpFetcher::builder().build()?),
@@ -555,6 +588,29 @@ impl CrawlerBuilder {
         }
         self
     }
+    /// Also send credentials to these hosts. By default, headers other than
+    /// `User-Agent`, Basic authentication and default query parameters only go
+    /// to the seed's host plus what `match_www` and `include_subdomains` admit.
+    pub fn send_credentials_to_hosts(
+        mut self,
+        hosts: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        for host in hosts {
+            let host = host.as_ref().trim();
+            match Url::parse(&format!("http://{host}/")) {
+                Ok(url) if url.host_str().is_some() && url.path() == "/" => self
+                    .config
+                    .credential_hosts
+                    .push(url.host_str().unwrap_or_default().to_owned()),
+                _ => {
+                    self.error = Some(Error::Configuration(format!(
+                        "invalid credential host {host:?}"
+                    )))
+                }
+            }
+        }
+        self
+    }
     pub fn bearer_token(self, token: &str) -> Self {
         self.header("authorization", &format!("Bearer {token}"))
     }
@@ -631,7 +687,13 @@ impl CrawlerBuilder {
         self.config.observers.push(Arc::new(observer));
         self
     }
-    pub fn build(self) -> Result<Crawler> {
+    pub fn build(mut self) -> Result<Crawler> {
+        self.config.credentials = Arc::new(CredentialScope {
+            seed: self.config.seed.clone(),
+            match_www: self.config.scope.match_www,
+            subdomains: self.config.scope.subdomains,
+            hosts: self.config.credential_hosts.clone(),
+        });
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -1080,13 +1142,23 @@ async fn pace(config: &Config, origin: &Origin, url: &Url, robots_delay: Duratio
 }
 
 fn request(config: &Config, url: Url) -> FetchRequest {
+    let headers = if config.credentials.should_crawl(&url) {
+        config.headers.clone()
+    } else {
+        config
+            .headers
+            .get(USER_AGENT)
+            .map(|user_agent| HeaderMap::from_iter([(USER_AGENT, user_agent.clone())]))
+            .unwrap_or_default()
+    };
     FetchRequest {
         url,
-        headers: config.headers.clone(),
+        headers,
         max_bytes: config.max_bytes,
         body_policy: config.body_policy,
         timeout: config.timeout,
         redirect_policy: config.scope.clone(),
+        credential_policy: config.credentials.clone(),
     }
 }
 

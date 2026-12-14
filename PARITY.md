@@ -156,13 +156,13 @@ Headers, request timeout and retries are configured on `Crawler::builder()`. Con
 
 The configured user agent is used for robots.txt decisions too. `header("user-agent", ...)` updates both identities; changing it through a request hook does not update the configured robots identity. Repeated headers replace previous values with the same name. Invalid names or values make `build()` fail. Headers reach robots.txt requests too.
 
-Basic authentication is configured on the transport; `bearer_token` sets an `Authorization: Bearer` header on the crawler. Explicit request authorization takes precedence over Basic authentication defaults. These defaults apply to every initial fetch, including robots.txt, not just the seed. Widen host scope cautiously.
+Basic authentication is configured on the transport; `bearer_token` sets an `Authorization: Bearer` header on the crawler. Explicit request authorization takes precedence over Basic authentication defaults. Like PHP, configured headers other than `User-Agent`, Basic authentication and default query parameters only go to the crawled site: the seed's host plus what `match_www` and `include_subdomains` admit, checked on every redirect hop and for robots.txt. `allow_external_links` does not widen this; `send_credentials_to_hosts` (PHP: `sendCredentialsToHosts`) names extra hosts. An `https` seed never sends them over `http`. `FetchRequest::credential_policy` carries this decision to transports.
 
-`cookie(url, value)` takes the URL the cookie belongs to and a Set-Cookie string, including domain/path attributes. For shared cookies, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Direct use of that type requires `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }`. Jar entries follow reqwest's domain/path rules. Keep credentials out of source control, output and logs.
+`cookie(url, value)` takes the URL the cookie belongs to and a Set-Cookie string, including domain/path attributes. For shared cookies, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Direct use of that type requires `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }`. Jar entries follow reqwest's domain/path rules. `cookie` marks cookies for `https` URLs `Secure`, like PHP's `cookies()` on an https crawl. Keep credentials out of source control, output and logs.
 
 ### Query parameters
 
-Default query parameters fill missing keys on each initial request. Existing keys, including duplicate and empty values, win. Repeated `query_parameters` calls replace defaults with the same key. Defaults also reach robots.txt, but are not reattached to redirects and do not rewrite the stored URL identity. Prefer headers over query-string secrets when supported.
+Default query parameters fill missing keys on each initial request. Existing keys, including duplicate and empty values, win. Repeated `query_parameters` calls replace defaults with the same key. Defaults only reach URLs the credential policy admits, including robots.txt, but are not reattached to redirects and do not rewrite the stored URL identity. Prefer headers over query-string secrets when supported.
 
 ### Timeouts and retries
 
@@ -196,9 +196,9 @@ Environment proxy settings are disabled. An explicit proxy requires `allow_priva
 
 Redirect targets must pass crawl policy. Robots access decisions and per-origin pacing apply to scheduled URLs, not intermediate redirect hops. Redirects do not first fetch the target origin's robots.txt or wait for its pacing lane. Robots.txt redirects must stay within their original origin.
 
-Authentication defaults and configured headers apply to every initial fetch, including robots.txt. Widening host scope can send credentials to other sites. Standard `Authorization`, `Cookie` and `Proxy-Authorization` headers are stripped on cross-origin redirects; arbitrary custom secret headers are not. Cookie-jar entries follow their own domain/path rules. Embedded URL credentials are rejected; use the authentication APIs instead.
+Authentication defaults and configured headers only go to the crawled site, checked on every fetch and redirect hop, including robots.txt. Standard `Authorization`, `Cookie` and `Proxy-Authorization` headers are also stripped on cross-origin redirects. Cookie-jar entries follow their own domain/path rules. Embedded URL credentials are rejected; use the authentication APIs instead.
 
-Custom fetchers and middleware returning cached responses must honor `FetchRequest` headers, timeout, redirect policy, `body_policy` and maximum bytes. Bound allocation while streaming. The scheduler adds an asynchronous deadline and checks returned body size, but cannot preempt blocking code or undo allocations already made. Browser traffic needs separate isolation; see [browser safety](#browser-safety).
+Custom fetchers and middleware returning cached responses must honor `FetchRequest` headers, timeout, redirect policy, credential policy, `body_policy` and maximum bytes. Bound allocation while streaming. The scheduler adds an asynchronous deadline and checks returned body size, but cannot preempt blocking code or undo allocations already made. Browser traffic needs separate isolation; see [browser safety](#browser-safety).
 
 ## Crawl behavior
 
