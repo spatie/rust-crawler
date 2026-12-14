@@ -9,8 +9,8 @@ use std::{
 };
 
 use spatie_crawler::{
-    Crawl, CrawlEvent, Crawler, FakeFetcher, FakeResponse, FetchRequest, FetchResponse, RenderMode,
-    Renderer,
+    Crawl, CrawlEvent, Crawler, FakeFetcher, FakeResponse, FetchRequest, FetchResponse, Fetcher,
+    RenderMode, Renderer,
 };
 
 async fn events(mut crawl: Crawl) -> Vec<CrawlEvent> {
@@ -281,4 +281,63 @@ async fn unfollowed_redirects_are_not_rendered() {
             .iter()
             .any(|event| matches!(event, CrawlEvent::Page { page, .. } if page.status == 302))
     );
+}
+
+/// Serves a fixed link graph; `/a` answers slowly.
+struct SlowFetcher(FakeFetcher);
+
+#[async_trait::async_trait]
+impl Fetcher for SlowFetcher {
+    async fn fetch(&self, request: FetchRequest) -> spatie_crawler::Result<FetchResponse> {
+        if request.url.path() == "/a" {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        self.0.fetch(request).await
+    }
+}
+
+#[tokio::test]
+async fn depth_limit_uses_the_shortest_path_with_concurrency() {
+    // Shortest path to /y: / -> /a -> /x -> /y (depth 3). A faster, longer
+    // path / -> /b -> /c -> /x reaches /x first.
+    let fake = FakeFetcher::new()
+        .route(
+            "https://example.test/",
+            FakeResponse::html("<a href='/a'>a</a><a href='/b'>b</a>"),
+        )
+        .route(
+            "https://example.test/a",
+            FakeResponse::html("<a href='/x'>x</a>"),
+        )
+        .route(
+            "https://example.test/b",
+            FakeResponse::html("<a href='/c'>c</a>"),
+        )
+        .route(
+            "https://example.test/c",
+            FakeResponse::html("<a href='/x'>x</a>"),
+        )
+        .route(
+            "https://example.test/x",
+            FakeResponse::html("<a href='/y'>y</a>"),
+        )
+        .route("https://example.test/y", FakeResponse::html("y"));
+    events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(SlowFetcher(fake.clone()))
+            .respect_robots(false)
+            .concurrency(10)
+            .max_depth(3)
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let paths: Vec<_> = fake
+        .requests()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert!(paths.iter().any(|path| path == "/y"), "{paths:?}");
 }

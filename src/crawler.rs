@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -910,6 +910,12 @@ impl Engine {
         }
         let mut in_flight = FuturesUnordered::new();
         let mut scheduled = 0usize;
+        // A URL keeps the depth of its first discovery. With a depth limit that
+        // must be its shortest path, so a deeper URL only starts once every
+        // shallower job has completed and queued its links. Until then, the
+        // claimed deeper URL is held here.
+        let mut held: Option<CrawlUrl> = None;
+        let mut depths = BTreeMap::<usize, usize>::new();
         loop {
             if let Some(condition) = &self.config.stop_when
                 && condition(&self.progress().await?)
@@ -919,8 +925,12 @@ impl Engine {
             while in_flight.len() < self.config.concurrency
                 && limit.is_none_or(|limit| scheduled < limit)
             {
-                let Some(url) = self.config.store.claim().await? else {
-                    break;
+                let url = match held.take() {
+                    Some(url) => url,
+                    None => match self.config.store.claim().await? {
+                        Some(url) => url,
+                        None => break,
+                    },
                 };
                 if !self.config.scope.should_crawl(&url.url)
                     || self.config.max_depth.is_some_and(|depth| url.depth > depth)
@@ -940,9 +950,18 @@ impl Engine {
                     .await;
                     continue;
                 }
+                if self.config.max_depth.is_some()
+                    && depths
+                        .first_key_value()
+                        .is_some_and(|(shallowest, _)| url.depth > *shallowest)
+                {
+                    held = Some(url);
+                    break;
+                }
                 let origin = self.origin(&url.url).await?;
                 let config = &self.config;
                 scheduled += 1;
+                *depths.entry(url.depth).or_default() += 1;
                 in_flight.push(async move {
                     let result = process(config, origin, &url).await;
                     (url, result)
@@ -951,6 +970,12 @@ impl Engine {
             let Some((url, mut result)) = in_flight.next().await else {
                 return self.out_of_work().await;
             };
+            if let Some(count) = depths.get_mut(&url.depth) {
+                *count -= 1;
+                if *count == 0 {
+                    depths.remove(&url.depth);
+                }
+            }
             let mut stop = false;
             if let Some(handler) = &self.config.handler {
                 match &mut result {

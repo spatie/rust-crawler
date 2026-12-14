@@ -118,7 +118,7 @@ The HTML size limit bounds captured HTML, not browser RAM or subresource downloa
 
 Use the built-in `SqliteStore` for on-disk or resumable crawls. Use only one active scheduler per store; the checkpoint ownership and output-delivery contracts above apply.
 
-Use `spatie_crawler::url_key` to apply the built-in normalization rules. The first discovery determines parent URL, link text, depth and resource type; with concurrent crawling, this may not be the shortest path to a page. Keep terminal identities too, so rediscovery does not enqueue completed URLs again. Trailing slashes, query ordering and empty query strings remain significant, unlike the PHP queue.
+Use `spatie_crawler::url_key` to apply the built-in normalization rules. The first discovery determines parent URL, link text, depth and resource type. With a depth limit, the scheduler starts deeper URLs only after every shallower job completes, so the built-in FIFO stores record the shortest path; a custom store should also claim URLs in insertion order. Keep terminal identities too, so rediscovery does not enqueue completed URLs again. Trailing slashes, query ordering and empty query strings remain significant, unlike the PHP queue.
 
 ### Required operations
 
@@ -128,7 +128,7 @@ The `CrawlStore` trait requires the following methods:
 | --- | --- |
 | `initialize(seed)` | Bind the store to a normalized seed identity. Repeating that seed is allowed; a different seed must fail. |
 | `enqueue(urls)` | Insert new identities as queued, preserving first-discovery payloads and ignoring duplicates in every state. |
-| `claim()` | Atomically move one queued URL to in-flight and return it, or return `None` when no queued URL exists. |
+| `claim()` | Atomically move the oldest queued URL to in-flight and return it, or return `None` when no queued URL exists. |
 | `complete(url, outcome, discovered)` | Atomically make an in-flight URL terminal and enqueue its new discoveries. Reject completion of an unclaimed or already completed URL. |
 | `recover()` | Return abandoned in-flight claims to queued state without losing payloads or terminal identities. Safe to repeat under exclusive scheduler ownership. |
 | `counts()` | Report consistent discovered, queued, in-flight, succeeded, failed, skipped, and mapped totals. |
@@ -292,7 +292,7 @@ With robots enabled, noindex produces `Skipped` with reason `"noindex"` after fe
 
 ## Setting crawl limits
 
-Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication, so concurrent crawling need not find a page's shortest path. URLs longer than 8192 bytes are refused by crawl policy, as discoveries, seeds and redirect targets.
+Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication. With a depth limit, deeper jobs wait for every shallower job to complete, like PHP, so the recorded depth is the shortest path even with concurrency. URLs longer than 8192 bytes are refused by crawl policy, as discoveries, seeds and redirect targets.
 
 Execution and cumulative page/time limits default to unlimited. When combined, the tighter remaining budget wins. Zero pages is valid and fetches nothing. Reaching a limit with work remaining emits `PageLimit` or `TimeLimit` in `Finished`; also inspect its `error` for scheduler/storage failures.
 

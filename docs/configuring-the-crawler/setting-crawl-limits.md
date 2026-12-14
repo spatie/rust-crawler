@@ -25,6 +25,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 
 A depth of 0 means only the start URL will be crawled. A depth of 1 means the start URL and any pages it links to, and so on. Additional `seed_urls` are independent roots at depth 0.
 
+The depth of a page is the smallest number of links needed to reach it from a root. To guarantee this, the crawler waits for all jobs of one depth to finish before it starts jobs of the next depth when a depth limit is set.
+
 ## Crawl and time limits
 
 The crawl behavior can be controlled with these options:
