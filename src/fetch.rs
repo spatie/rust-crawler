@@ -448,7 +448,7 @@ impl LimitedJar {
             }
         }
         // The store would refuse a domain the request host is not within.
-        if host != domain && !host.ends_with(&format!(".{domain}")) {
+        if host != domain && (!host.ends_with(&format!(".{domain}")) || public_suffix(&domain)) {
             return false;
         }
         let path = path.unwrap_or_else(|| match url.path().rfind('/') {
@@ -478,6 +478,26 @@ impl LimitedJar {
         }
         cookies.insert(key);
         true
+    }
+}
+
+/// Browsers refuse a cookie whose Domain is a public suffix, such as `com`,
+/// because every site under it would receive it. reqwest's default jar has no
+/// suffix list, and all crawled sites share one jar. Without the full public
+/// suffix list, single labels and common `co.uk`-style second levels are
+/// refused, like the PHP crawler does. A host can still set its own cookies.
+fn public_suffix(domain: &str) -> bool {
+    let labels: Vec<_> = domain.split('.').collect();
+    match labels.as_slice() {
+        [_] => true,
+        [second, top] => {
+            top.len() == 2
+                && [
+                    "ac", "co", "com", "edu", "gov", "net", "org", "or", "ne", "go",
+                ]
+                .contains(second)
+        }
+        _ => false,
     }
 }
 
@@ -740,4 +760,35 @@ impl reqwest::dns::Resolve for GuardedResolver {
 pub fn header_value(value: &str) -> Result<HeaderValue> {
     HeaderValue::from_str(value)
         .map_err(|_| Error::Configuration("invalid request header value".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::cookie::CookieStore;
+
+    use super::*;
+
+    #[test]
+    fn responses_cannot_set_cookies_for_a_public_suffix() {
+        let jar = Arc::new(Jar::default());
+        let store = LimitedJar {
+            jar: jar.clone(),
+            stored: Mutex::default(),
+        };
+        let url = Url::parse("https://shop.example.co.uk/").unwrap();
+        let headers = [
+            "tld=1; Domain=uk",
+            "second=2; Domain=co.uk",
+            "parent=3; Domain=example.co.uk",
+            "own=4",
+        ]
+        .map(HeaderValue::from_static);
+        store.set_cookies(&mut headers.iter(), &url);
+        let other = Url::parse("https://victim.co.uk/").unwrap();
+        assert!(jar.cookies(&other).is_none());
+        let cookies = jar.cookies(&url).unwrap();
+        let mut cookies: Vec<_> = cookies.to_str().unwrap().split("; ").collect();
+        cookies.sort();
+        assert_eq!(cookies, ["own=4", "parent=3"]);
+    }
 }
