@@ -39,3 +39,34 @@ async fn sitemap_discovery_does_not_fetch_robots_txt_of_an_out_of_scope_seed() {
     .await;
     assert!(fetcher.requests().is_empty(), "{:?}", fetcher.requests());
 }
+
+#[tokio::test]
+async fn urls_longer_than_8192_bytes_are_not_crawled() {
+    let long = format!("/{}", "a".repeat(9000));
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/",
+            FakeResponse::html(format!("<a href='{long}'>long</a>")),
+        )
+        .route("https://example.test/*", FakeResponse::html("page"));
+    let events = events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher.clone())
+            .respect_robots(false)
+            .always_crawl(".*")
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let requested: Vec<_> = fetcher
+        .requests()
+        .iter()
+        .map(|r| r.url.path().len())
+        .collect();
+    assert!(requested.iter().all(|len| *len < 9000), "{requested:?}");
+    assert!(!events.iter().any(
+        |event| matches!(event, CrawlEvent::Page { page, .. } if page.url.as_str().len() > 8192)
+    ));
+}

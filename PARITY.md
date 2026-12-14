@@ -292,7 +292,7 @@ With robots enabled, noindex produces `Skipped` with reason `"noindex"` after fe
 
 ## Setting crawl limits
 
-Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication, so concurrent crawling need not find a page's shortest path.
+Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication, so concurrent crawling need not find a page's shortest path. URLs longer than 8192 bytes are refused by crawl policy, as discoveries, seeds and redirect targets.
 
 Execution and cumulative page/time limits default to unlimited. When combined, the tighter remaining budget wins. Zero pages is valid and fetches nothing. Reaching a limit with work remaining emits `PageLimit` or `TimeLimit` in `Finished`; also inspect its `error` for scheduler/storage failures.
 

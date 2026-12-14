@@ -40,6 +40,10 @@ All four default to unlimited. The tighter remaining budget wins.
 
 Page limits count jobs, including failures and fetched skips, not retry attempts or pre-fetch refusals.
 
+## URL length
+
+URLs longer than 8192 bytes are not crawled. They are not added to the queue, and a redirect to such a URL is not followed: the redirecting URL is reported as failed.
+
 ## Using the total crawl limit
 
 The `max_pages_total()` method allows you to limit the total number of URLs to crawl, no matter how often you call the crawler. Reuse the same store to retain totals.

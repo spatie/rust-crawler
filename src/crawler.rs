@@ -44,6 +44,11 @@ impl UrlPattern {
     }
 }
 
+/// Every discovered URL identity is retained until the crawl ends, so page and
+/// time limits only bound memory when URL length is bounded too. RFC 9110
+/// recommends supporting at least 8000 octets; common servers reject longer lines.
+const MAX_URL_LENGTH: usize = 8192;
+
 /// Same-host by default. Explicit external access does not bypass network guards.
 #[derive(Clone)]
 struct Scope {
@@ -71,6 +76,7 @@ impl CrawlPolicy for Scope {
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
+            || url.as_str().len() > MAX_URL_LENGTH
         {
             return false;
         }
