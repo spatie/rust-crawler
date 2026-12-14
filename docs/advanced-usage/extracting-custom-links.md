@@ -56,6 +56,8 @@ By default, `HtmlExtractor` is used. It extracts URLs from `<a>` tags, `<link re
 
 Preserve robots flags and sitemap support when replacing the extractor.
 
+`HtmlExtractor` reads a response as XML when its `Content-Type` is an XML type (`application/xml`, `text/xml` or another `+xml` type apart from XHTML), or when it has no `Content-Type` and starts with an XML declaration, also after a byte order mark or whitespace. As XML, only sitemap locations are extracted, so the text of CDATA sections is never taken for links.
+
 <a id="crawling-sitemaps"></a>
 
 ## Crawling sitemaps

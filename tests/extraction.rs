@@ -730,3 +730,21 @@ fn identifies_empty_sitemaps_and_distinguishes_nested_indexes_from_page_targets(
     assert!(!Document::default().is_sitemap);
     assert!(!serde_json::from_str::<Document>("{}").unwrap().is_sitemap);
 }
+
+#[test]
+fn xml_without_a_media_type_is_never_parsed_as_html() {
+    let base = Url::parse("https://example.test/").unwrap();
+    for prefix in ["", "\u{feff}", "\n  "] {
+        let body = format!(
+            "{prefix}<?xml version=\"1.0\"?><rss><item><description><![CDATA[x> <a href=\"https://evil.test/\">y]]></description></item></rss>"
+        );
+        let document = HtmlExtractor::default().extract(&body, &base, "").unwrap();
+        assert!(document.links.is_empty(), "{:?}", document.links);
+    }
+    let sitemap = "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://example.test/a</loc></url></urlset>";
+    let document = HtmlExtractor::default()
+        .extract(sitemap, &base, "")
+        .unwrap();
+    assert!(document.is_sitemap);
+    assert_eq!(document.links[0].url.as_str(), "https://example.test/a");
+}

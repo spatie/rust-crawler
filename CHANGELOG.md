@@ -11,6 +11,7 @@ All notable changes to `spatie-crawler` will be documented in this file.
 - Only send configured headers (other than `User-Agent`), Basic authentication and default query parameters to the crawled site, checked on every redirect hop, and never over `http` on an `https` crawl. Add `CrawlerBuilder::send_credentials_to_hosts` for extra hosts. `HttpFetcherBuilder::cookie` marks cookies for `https` URLs `Secure`. **Breaking:** `FetchRequest` has a new public `credential_policy` field.
 - Limit the cookies that responses can store: 50 per domain, 3,000 in total, 50 per response and 4,096 bytes per cookie.
 - Refuse response cookies set for a public suffix such as `Domain=com` or `Domain=co.uk`.
+- Parse responses without a `Content-Type` that start with an XML declaration as XML, so CDATA text never becomes links.
 
 ## 0.2.6 - 2026-12-14
 

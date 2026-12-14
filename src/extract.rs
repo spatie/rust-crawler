@@ -415,6 +415,13 @@ impl Extractor for HtmlExtractor {
         if self.additional_html_mime_types.contains(&mime) {
             return self.extract_html(body, base_url);
         }
+        // HTML has no CDATA sections, so XML parsed as HTML would turn escaped
+        // text inside them into elements. Without a media type, an XML
+        // declaration (also after a byte order mark or whitespace) means XML.
+        let xml = body.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
+        if mime.is_empty() && xml.starts_with("<?xml") {
+            return extract_sitemap(xml, base_url);
+        }
         match mime.as_str() {
             "" | "text/html" | "application/xhtml+xml" => self.extract_html(body, base_url),
             "application/xml" | "text/xml" => extract_sitemap(body, base_url),

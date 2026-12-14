@@ -264,7 +264,7 @@ MIME filtering happens after fetching, optional rendering and response hooks. Un
 
 The allowlist matches exact media types case-insensitively, ignoring response parameters. Wildcards are unsupported. An empty list disables filtering; a missing Content-Type does not match a nonempty list of ordinary types.
 
-The allowlist is separate from extraction types. `HtmlExtractor` parses HTML/XHTML, supported XML sitemaps and responses with no media type. For HTML served as `text/plain`, use `also_parse_mime_type("text/plain")`. Register bare types without parameters; matching ignores case and response parameters. Other types have empty extracted documents. Include XML types in a response allowlist to process sitemaps.
+The allowlist is separate from extraction types. `HtmlExtractor` parses HTML/XHTML, supported XML sitemaps and responses with no media type. A response with no media type that starts with an XML declaration is parsed as XML, like PHP, so CDATA text never becomes links. For HTML served as `text/plain`, use `also_parse_mime_type("text/plain")`. Register bare types without parameters; matching ignores case and response parameters. Other types have empty extracted documents. Include XML types in a response allowlist to process sitemaps.
 
 To retain successful images, scripts and stylesheets, leave the allowlist empty. Their `Page` events retain status, body and discovery data without parsing those assets as HTML.
 
