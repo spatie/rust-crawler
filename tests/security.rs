@@ -96,3 +96,35 @@ async fn total_page_budget_also_bounds_the_queue() {
     assert_eq!(fetcher.requests().len(), 3);
     assert!(progress.discovered <= 3, "{progress:?}");
 }
+
+#[tokio::test]
+async fn exclusions_and_robots_see_percent_encoded_letters_decoded() {
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/robots.txt",
+            FakeResponse::new("User-agent: *\nDisallow: /private"),
+        )
+        .route(
+            "https://example.test/",
+            FakeResponse::html(
+                "<a href='/%61dmin/x'>a</a><a href='/%70rivate/y'>p</a><a href='/ok'>ok</a>",
+            ),
+        )
+        .route("https://example.test/*", FakeResponse::html("page"));
+    events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher.clone())
+            .exclude("/admin")
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let paths: Vec<_> = fetcher
+        .requests()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(paths, ["/robots.txt", "/", "/ok"]);
+}

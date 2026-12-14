@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     pin::Pin,
     sync::Arc,
@@ -70,8 +71,43 @@ impl Scope {
     }
 }
 
+/// Patterns, robots rules and policies must judge the URL a server reads, not
+/// one of its spellings. The url crate already lowercases hosts and removes
+/// default ports and dot segments; this also decodes percent-encoded unreserved
+/// characters, so `/%61dmin` is checked as `/admin`.
+fn normalized(url: &Url) -> Cow<'_, Url> {
+    let rest = &url[url::Position::BeforePath..];
+    if !rest.contains('%') {
+        return Cow::Borrowed(url);
+    }
+    let bytes = rest.as_bytes();
+    let mut decoded = String::with_capacity(rest.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |byte: u8| (byte as char).to_digit(16);
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
+        {
+            let value = (high * 16 + low) as u8;
+            if value.is_ascii_alphanumeric() || b"-._~".contains(&value) {
+                decoded.push(value as char);
+            } else {
+                decoded.push_str(&format!("%{value:02X}"));
+            }
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index] as char);
+        index += 1;
+    }
+    Url::parse(&format!("{}{decoded}", &url[..url::Position::BeforePath]))
+        .map_or(Cow::Borrowed(url), Cow::Owned)
+}
+
 impl CrawlPolicy for Scope {
     fn should_crawl(&self, url: &Url) -> bool {
+        let url = &*normalized(url);
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
@@ -1112,7 +1148,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
     } else {
         None
     };
-    if rules.is_some_and(|robot| !robot.allowed(url.url.as_str())) {
+    if rules.is_some_and(|robot| !robot.allowed(normalized(&url.url).as_str())) {
         return Work::Skipped {
             reason: "robots.txt".into(),
             attempts: 0,
@@ -1148,7 +1184,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
             );
         }
         if !config.scope.always(&request.url)
-            && rules.is_some_and(|robot| !robot.allowed(request.url.as_str()))
+            && rules.is_some_and(|robot| !robot.allowed(normalized(&request.url).as_str()))
         {
             return Work::Skipped {
                 reason: "robots.txt".into(),

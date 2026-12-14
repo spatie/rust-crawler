@@ -334,7 +334,7 @@ Same-host scope does not restrict schemes or ports and does not disable network 
 
 Policies are synchronous; do not block on network/database calls. Scope and policy are checked before enqueueing and again on resumed work. The built-in transport checks redirect destinations too.
 
-`include`, `exclude` and `always_crawl` accept regular expressions; their `_glob` variants accept globs. Patterns match the full URL string, and invalid patterns make `build()` fail. When includes exist, at least one must match. Exclusions win over includes, and custom policy must agree, unless an always-crawl rule matches. Always-crawl overrides do not bypass depth, body-size, timeout or network limits, or document robots directives.
+`include`, `exclude` and `always_crawl` accept regular expressions; their `_glob` variants accept globs. Patterns match the full URL string, and invalid patterns make `build()` fail. Patterns, robots rules and policies see the normalized URL, with percent-encoded unreserved characters decoded. When includes exist, at least one must match. Exclusions win over includes, and custom policy must agree, unless an always-crawl rule matches. Always-crawl overrides do not bypass depth, body-size, timeout or network limits, or document robots directives.
 
 ## Handling crawl responses
 

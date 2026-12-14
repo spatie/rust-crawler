@@ -7,6 +7,7 @@ All notable changes to `spatie-crawler` will be documented in this file.
 - Only fetch robots.txt for sitemap discovery when the seed is in crawl scope.
 - Refuse URLs longer than 8192 bytes, including seeds and redirect targets, so retained URL identities stay bounded.
 - Stop queueing discoveries once attempted plus queued URLs reach `max_pages_total`; an exhausted total budget now finishes with `PageLimit`.
+- Check scope patterns, policies and robots.txt rules against URLs with percent-encoded unreserved characters decoded.
 
 ## 0.2.6 - 2026-12-14
 
