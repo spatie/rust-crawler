@@ -94,7 +94,7 @@ Set `CHROME_PATH` or call `.executable("/path/to/chromium")` to select an execut
 
 You can also set `wait_for_selector` and `wait_for_expression` in `RenderOptions`. Rendering waits for `DOMContentLoaded`, then the selector, expression and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. Only use trusted application code for these script options.
 
-- `RenderMode::Always` invokes the renderer for responses with an empty content type or a `text/html` content type. This is the default mode when a renderer is registered.
+- `RenderMode::Always` invokes the renderer for responses with an empty content type or a `text/html` content type. This is the default mode when a renderer is registered. No mode renders a 3xx response.
 - `RenderMode::Auto` uses a script/shell heuristic or HTTP challenge status to decide whether to render. It will miss some JavaScript-dependent pages.
 - `RenderMode::Never` disables rendering. Without a registered renderer, no mode executes JavaScript.
 

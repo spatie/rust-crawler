@@ -15,6 +15,7 @@ All notable changes to `spatie-crawler` will be documented in this file.
 - Extract at most 8 MiB of resolved URLs per document, so a long `<base href>` cannot multiply into unbounded memory.
 - Exclude the text of nested links from a link's text, so deeply nested links no longer take quadratic time.
 - Deduplicate malformed links with a set instead of a linear scan, so pages full of malformed links no longer take quadratic time.
+- Never render 3xx responses, since a browser would follow the redirect outside crawl policy.
 
 ## 0.2.6 - 2026-12-14
 

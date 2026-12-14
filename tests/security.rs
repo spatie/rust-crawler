@@ -1,8 +1,17 @@
 //! Regression tests for crawl scope, credential and resource-limit safeguards.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
 
-use spatie_crawler::{Crawl, CrawlEvent, Crawler, FakeFetcher, FakeResponse};
+use spatie_crawler::{
+    Crawl, CrawlEvent, Crawler, FakeFetcher, FakeResponse, FetchRequest, FetchResponse, RenderMode,
+    Renderer,
+};
 
 async fn events(mut crawl: Crawl) -> Vec<CrawlEvent> {
     let mut events = Vec::new();
@@ -222,5 +231,54 @@ async fn credentials_can_be_sent_to_named_hosts() {
         authorization_by_url(&fetcher)
             .iter()
             .all(|(_, authorization, _)| authorization.as_deref() == Some("Bearer secret"))
+    );
+}
+
+struct CountingRenderer(Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl Renderer for CountingRenderer {
+    async fn render(
+        &self,
+        _request: FetchRequest,
+        response: FetchResponse,
+    ) -> spatie_crawler::Result<FetchResponse> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(response)
+    }
+}
+
+#[tokio::test]
+async fn unfollowed_redirects_are_not_rendered() {
+    let fetcher = FakeFetcher::new()
+        .route(
+            "https://example.test/",
+            FakeResponse::html("<a href='/moved'>moved</a>"),
+        )
+        .route(
+            "https://example.test/moved",
+            FakeResponse::html("")
+                .status(302)
+                .header("location", "https://elsewhere.test/")
+                .unwrap(),
+        );
+    let renders = Arc::new(AtomicUsize::new(0));
+    let events = events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher)
+            .respect_robots(false)
+            .renderer(CountingRenderer(renders.clone()))
+            .render_mode(RenderMode::Always)
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    assert_eq!(renders.load(Ordering::SeqCst), 1);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, CrawlEvent::Page { page, .. } if page.status == 302))
     );
 }

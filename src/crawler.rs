@@ -1337,8 +1337,11 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
                         || text.contains("enable JavaScript")))
         }
     };
+    // A redirect that reaches this point was not followed. A browser would
+    // follow it anyway, also outside the crawl scope, so it is never rendered.
     if let Some(renderer) = &config.renderer
         && render
+        && !response.is_redirect()
         && (response.content_type().is_empty() || response.content_type().starts_with("text/html"))
     {
         let start = Instant::now();
