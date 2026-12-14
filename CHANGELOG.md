@@ -2,7 +2,7 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
-## Unreleased
+## 0.3.0 - 2026-12-14
 
 - Only fetch robots.txt for sitemap discovery when the seed is in crawl scope.
 - Refuse URLs longer than 8192 bytes, including seeds and redirect targets, so retained URL identities stay bounded.
