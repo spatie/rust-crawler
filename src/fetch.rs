@@ -1,8 +1,8 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -315,6 +315,8 @@ impl HttpFetcherBuilder {
     }
 
     /// Share cookies with other fetchers or pre-seed using `Jar::add_cookie_str`.
+    /// Cookies that responses set are limited per response, per cookie, per
+    /// domain and in total; cookies the application adds are not.
     pub fn cookie_jar(mut self, jar: Arc<Jar>) -> Self {
         self.cookie_jar = jar;
         self
@@ -362,7 +364,10 @@ impl HttpFetcherBuilder {
         let mut client = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(self.connect_timeout)
-            .cookie_provider(self.cookie_jar)
+            .cookie_provider(Arc::new(LimitedJar {
+                jar: self.cookie_jar,
+                stored: Mutex::default(),
+            }))
             .no_proxy()
             .danger_accept_invalid_certs(self.accept_invalid_certificates)
             .dns_resolver(Arc::new(GuardedResolver {
@@ -396,6 +401,97 @@ impl HttpFetcherBuilder {
             });
         }
         Ok(HttpFetcher { inner })
+    }
+}
+
+/// All hosts of a crawl share one cookie jar for the whole crawl, so responses
+/// may only store a bounded number of cookies in it: the RFC 6265 section 6.1
+/// minimums of 50 per domain, 3000 in total and 4096 bytes per cookie, and at
+/// most 50 `Set-Cookie` headers per response. The counts are this fetcher's own
+/// bookkeeping of what it stored; cookies added to the jar directly are not limited.
+struct LimitedJar {
+    jar: Arc<Jar>,
+    stored: Mutex<HashMap<String, HashSet<(String, String)>>>,
+}
+
+const MAX_COOKIES: usize = 3000;
+const MAX_COOKIES_PER_DOMAIN: usize = 50;
+const MAX_COOKIES_PER_RESPONSE: usize = 50;
+const MAX_COOKIE_LENGTH: usize = 4096;
+
+impl LimitedJar {
+    /// Whether to store a Set-Cookie header, updating the bookkeeping.
+    fn admit(&self, header: &HeaderValue, url: &Url) -> bool {
+        if header.len() > MAX_COOKIE_LENGTH {
+            return false;
+        }
+        let Ok(header) = header.to_str() else {
+            return false;
+        };
+        let mut parts = header.split(';');
+        let Some((name, _)) = parts.next().and_then(|pair| pair.split_once('=')) else {
+            return false;
+        };
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let mut domain = host.clone();
+        let mut path = None;
+        let mut removed = false;
+        for attribute in parts {
+            let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+            let (key, value) = (key.trim(), value.trim());
+            if key.eq_ignore_ascii_case("domain") && !value.is_empty() {
+                domain = value.trim_start_matches('.').to_ascii_lowercase();
+            } else if key.eq_ignore_ascii_case("path") && value.starts_with('/') {
+                path = Some(value.to_owned());
+            } else if key.eq_ignore_ascii_case("max-age") {
+                removed = value.parse::<i64>().is_ok_and(|age| age <= 0);
+            }
+        }
+        // The store would refuse a domain the request host is not within.
+        if host != domain && !host.ends_with(&format!(".{domain}")) {
+            return false;
+        }
+        let path = path.unwrap_or_else(|| match url.path().rfind('/') {
+            Some(0) | None => "/".to_owned(),
+            Some(index) => url.path()[..index].to_owned(),
+        });
+        let key = (path, name.trim().to_owned());
+        let Ok(mut stored) = self.stored.lock() else {
+            return false;
+        };
+        if removed {
+            if let Some(cookies) = stored.get_mut(&domain) {
+                cookies.remove(&key);
+            }
+            return true;
+        }
+        if stored
+            .get(&domain)
+            .is_some_and(|cookies| cookies.contains(&key))
+        {
+            return true;
+        }
+        let total: usize = stored.values().map(HashSet::len).sum();
+        let cookies = stored.entry(domain).or_default();
+        if cookies.len() >= MAX_COOKIES_PER_DOMAIN || total >= MAX_COOKIES {
+            return false;
+        }
+        cookies.insert(key);
+        true
+    }
+}
+
+impl reqwest::cookie::CookieStore for LimitedJar {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let admitted: Vec<_> = headers
+            .take(MAX_COOKIES_PER_RESPONSE)
+            .filter(|header| self.admit(header, url))
+            .collect();
+        self.jar.set_cookies(&mut admitted.into_iter(), url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        self.jar.cookies(url)
     }
 }
 

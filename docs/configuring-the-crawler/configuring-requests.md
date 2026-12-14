@@ -250,6 +250,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
+Cookies that crawled sites set are kept for the duration of the crawl, in a cookie jar that is shared by all hosts. To keep a site from filling it up, responses can store at most 50 cookies per domain and 3,000 cookies in total. Only the first 50 `Set-Cookie` headers of a response are used, and cookies larger than 4,096 bytes are ignored. Cookies you add yourself, with `cookie` or directly to a shared jar, are not limited.
+
 Keep credentials out of source control, output and logs.
 
 ## Query parameters

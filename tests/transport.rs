@@ -835,3 +835,57 @@ async fn configured_cookies_for_https_urls_are_secure() {
     let http_cookies = jar.cookies(&plain).unwrap();
     assert_eq!(http_cookies.to_str().unwrap(), "theme=dark");
 }
+
+#[tokio::test]
+async fn responses_store_a_bounded_number_of_cookies() {
+    use reqwest::cookie::CookieStore;
+    let site = Site::start(
+        Router::new()
+            .route(
+                "/many",
+                get(|| async {
+                    let mut headers = HeaderMap::new();
+                    for index in 0..60 {
+                        headers.append(
+                            "set-cookie",
+                            HeaderValue::from_str(&format!("many{index}=x; Path=/")).unwrap(),
+                        );
+                    }
+                    headers.append(
+                        "set-cookie",
+                        HeaderValue::from_str(&format!("huge={}; Path=/", "x".repeat(5000)))
+                            .unwrap(),
+                    );
+                    (headers, "cookies")
+                }),
+            )
+            .route(
+                "/more",
+                get(|| async {
+                    let mut headers = HeaderMap::new();
+                    for index in 0..10 {
+                        headers.append(
+                            "set-cookie",
+                            HeaderValue::from_str(&format!("more{index}=x; Path=/")).unwrap(),
+                        );
+                    }
+                    headers.append(
+                        "set-cookie",
+                        HeaderValue::from_static("many0=updated; Path=/"),
+                    );
+                    (headers, "cookies")
+                }),
+            ),
+    )
+    .await;
+    let jar = Arc::new(Jar::default());
+    let fetcher = local_fetcher().cookie_jar(jar.clone()).build().unwrap();
+    fetcher.fetch(request(site.at("/many"))).await.unwrap();
+    fetcher.fetch(request(site.at("/more"))).await.unwrap();
+    let url = Url::parse(&site.url).unwrap();
+    let cookies = jar.cookies(&url).unwrap();
+    let cookies = cookies.to_str().unwrap();
+    assert_eq!(cookies.split("; ").count(), 50, "{cookies}");
+    assert!(cookies.contains("many0=updated"));
+    assert!(!cookies.contains("huge") && !cookies.contains("more"));
+}

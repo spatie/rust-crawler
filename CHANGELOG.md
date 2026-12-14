@@ -9,6 +9,7 @@ All notable changes to `spatie-crawler` will be documented in this file.
 - Stop queueing discoveries once attempted plus queued URLs reach `max_pages_total`; an exhausted total budget now finishes with `PageLimit`.
 - Check scope patterns, policies and robots.txt rules against URLs with percent-encoded unreserved characters decoded.
 - Only send configured headers (other than `User-Agent`), Basic authentication and default query parameters to the crawled site, checked on every redirect hop, and never over `http` on an `https` crawl. Add `CrawlerBuilder::send_credentials_to_hosts` for extra hosts. `HttpFetcherBuilder::cookie` marks cookies for `https` URLs `Secure`. **Breaking:** `FetchRequest` has a new public `credential_policy` field.
+- Limit the cookies that responses can store: 50 per domain, 3,000 in total, 50 per response and 4,096 bytes per cookie.
 
 ## 0.2.6 - 2026-12-14
 
