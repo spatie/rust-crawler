@@ -242,7 +242,7 @@ impl HtmlExtractor {
         document.metadata.canonical =
             canonical_href.and_then(|href| resolve_http_url(&base, href).ok().flatten());
 
-        let mut seen = HashSet::new();
+        let mut seen = Seen::default();
         let mut remaining_url_bytes = MAX_URL_BYTES_PER_DOCUMENT;
         for element in elements {
             let mut add = |value: &str, resource_type, link_text| {
@@ -558,10 +558,18 @@ fn bounded_text<'a>(parts: impl IntoIterator<Item = &'a str>, limit: usize) -> O
     }
 }
 
+/// URLs already added to a document. Malformed references deduplicate by raw
+/// value; a set keeps that linear, as a page decides how many there are.
+#[derive(Default)]
+struct Seen {
+    links: HashSet<(Url, ResourceType)>,
+    malformed: HashSet<(String, ResourceType)>,
+}
+
 fn add_link(
     links: &mut Vec<ExtractedLink>,
     malformed: &mut Vec<MalformedLink>,
-    seen: &mut HashSet<(Url, ResourceType)>,
+    seen: &mut Seen,
     resolved: std::result::Result<Option<Url>, String>,
     value: &str,
     resource_type: ResourceType,
@@ -571,10 +579,7 @@ fn add_link(
         Ok(Some(url)) => url,
         Ok(None) => return,
         Err(error) => {
-            if !malformed
-                .iter()
-                .any(|link| link.url == value && link.resource_type == resource_type)
-            {
+            if seen.malformed.insert((value.to_owned(), resource_type)) {
                 malformed.push(MalformedLink {
                     url: value.to_owned(),
                     error,
@@ -586,7 +591,7 @@ fn add_link(
         }
     };
     url.set_fragment(None);
-    if seen.insert((url.clone(), resource_type)) {
+    if seen.links.insert((url.clone(), resource_type)) {
         links.push(ExtractedLink {
             url,
             link_text,
@@ -629,7 +634,7 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
     let mut document = Document::default();
     let mut stack = Vec::new();
     let mut location = None;
-    let mut seen = HashSet::new();
+    let mut seen = Seen::default();
     loop {
         let (namespace, event) = reader
             .read_resolved_event()

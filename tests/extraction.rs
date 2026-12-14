@@ -790,3 +790,16 @@ fn nested_link_text_belongs_to_the_innermost_link_only() {
     extract(HtmlExtractor::default(), &nested);
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
+
+#[test]
+fn many_malformed_links_are_deduplicated_in_linear_time() {
+    let body: String = (0..60_000)
+        .map(|i| format!("<a href='http://:{i}'>m</a>"))
+        .chain(std::iter::once("<a href='http://:0'>again</a>".to_owned()))
+        .collect();
+    let started = std::time::Instant::now();
+    let document = extract(HtmlExtractor::default(), &body);
+    assert_eq!(document.malformed_links.len(), 60_000);
+    assert_eq!(document.malformed_links[0].link_text.as_deref(), Some("m"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
