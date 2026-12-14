@@ -19,6 +19,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
+Redirect responses are never rendered. When a redirect reaches the crawler unfollowed, for example from a custom fetcher, a browser would still follow it, so the crawler reports the redirect response as it was received.
+
 ## Configuring Chrome or Chromium
 
 To customize Chrome or Chromium, pass a configured instance to the crawler:

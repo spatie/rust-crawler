@@ -96,7 +96,7 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
-Use only one crawl per store. A custom store must atomically complete a URL and enqueue its discoveries. Finish pending writes before recovering interrupted claims, including during cancellation.
+Use only one crawl per store. A custom store must atomically complete a URL and enqueue its discoveries. Finish pending writes before recovering interrupted claims, including during cancellation. Claim queued URLs in the order they were added, like the built-in stores; the [depth limit](../configuring-the-crawler/setting-crawl-limits.md) relies on that order to crawl one depth at a time.
 
 Here are the built-in queue implementations:
 

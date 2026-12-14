@@ -25,6 +25,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 
 A depth of 0 means only the start URL will be crawled. A depth of 1 means the start URL and any pages it links to, and so on. Additional `seed_urls` are independent roots at depth 0.
 
+The depth of a page is the smallest number of links needed to reach it from a root. To guarantee this, the crawler waits for all jobs of one depth to finish before it starts jobs of the next depth when a depth limit is set.
+
 ## Crawl and time limits
 
 The crawl behavior can be controlled with these options:
@@ -39,6 +41,10 @@ When any of these limits are reached with work remaining, the crawler stops and 
 All four default to unlimited. The tighter remaining budget wins.
 
 Page limits count jobs, including failures and fetched skips, not retry attempts or pre-fetch refusals.
+
+## URL length
+
+URLs longer than 8192 bytes are not crawled. They are not added to the queue, and a redirect to such a URL is not followed: the redirecting URL is reported as failed.
 
 ## Using the total crawl limit
 
@@ -79,6 +85,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 # Ok(())
 # }
 ```
+
+Once attempted and queued URLs together reach the total limit, newly discovered URLs are no longer added to the queue, as they would never be crawled. This keeps the queue from growing beyond the limit. A crawl whose total limit is used up finishes with `FinishReason::PageLimit`, even when its queue is empty. The per-execution `max_pages()` does not stop discoveries from being queued, so a later execution can still crawl them.
 
 ## Using the current crawl limit
 

@@ -64,7 +64,7 @@ The crawler runs extraction on Tokio's blocking pool. A replacement extractor sh
 
 ### Sitemaps and mapping
 
-`discover_sitemaps(true)` reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. To start from a known sitemap, use its URL as the seed. The default extractor parses XML sitemap responses without extra setup; custom extractors need to preserve XML support.
+`discover_sitemaps(true)` reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. Neither is requested when the seed is outside the crawl scope. To start from a known sitemap, use its URL as the seed. The default extractor parses XML sitemap responses without extra setup; custom extractors need to preserve XML support.
 
 Sitemap locations use `ResourceType::Sitemap`; page locations use `Link`. Nesting sitemaps does not increase HTML link depth. Normal scope and crawl limits apply. A 404 for a sitemap probe is a skip.
 
@@ -94,7 +94,7 @@ Set `CHROME_PATH` or call `.executable("/path/to/chromium")` to select an execut
 
 You can also set `wait_for_selector` and `wait_for_expression` in `RenderOptions`. Rendering waits for `DOMContentLoaded`, then the selector, expression and post-load delay in that order. `initialization_script` runs before page scripts. `javascript` runs after the waits and before HTML capture. Only use trusted application code for these script options.
 
-- `RenderMode::Always` invokes the renderer for responses with an empty content type or a `text/html` content type. This is the default mode when a renderer is registered.
+- `RenderMode::Always` invokes the renderer for responses with an empty content type or a `text/html` content type. This is the default mode when a renderer is registered. No mode renders a 3xx response.
 - `RenderMode::Auto` uses a script/shell heuristic or HTTP challenge status to decide whether to render. It will miss some JavaScript-dependent pages.
 - `RenderMode::Never` disables rendering. Without a registered renderer, no mode executes JavaScript.
 
@@ -118,7 +118,7 @@ The HTML size limit bounds captured HTML, not browser RAM or subresource downloa
 
 Use the built-in `SqliteStore` for on-disk or resumable crawls. Use only one active scheduler per store; the checkpoint ownership and output-delivery contracts above apply.
 
-Use `spatie_crawler::url_key` to apply the built-in normalization rules. The first discovery determines parent URL, link text, depth and resource type; with concurrent crawling, this may not be the shortest path to a page. Keep terminal identities too, so rediscovery does not enqueue completed URLs again. Trailing slashes, query ordering and empty query strings remain significant, unlike the PHP queue.
+Use `spatie_crawler::url_key` to apply the built-in normalization rules. The first discovery determines parent URL, link text, depth and resource type. With a depth limit, the scheduler starts deeper URLs only after every shallower job completes, so the built-in FIFO stores record the shortest path; a custom store should also claim URLs in insertion order. Keep terminal identities too, so rediscovery does not enqueue completed URLs again. Trailing slashes, query ordering and empty query strings remain significant, unlike the PHP queue.
 
 ### Required operations
 
@@ -128,7 +128,7 @@ The `CrawlStore` trait requires the following methods:
 | --- | --- |
 | `initialize(seed)` | Bind the store to a normalized seed identity. Repeating that seed is allowed; a different seed must fail. |
 | `enqueue(urls)` | Insert new identities as queued, preserving first-discovery payloads and ignoring duplicates in every state. |
-| `claim()` | Atomically move one queued URL to in-flight and return it, or return `None` when no queued URL exists. |
+| `claim()` | Atomically move the oldest queued URL to in-flight and return it, or return `None` when no queued URL exists. |
 | `complete(url, outcome, discovered)` | Atomically make an in-flight URL terminal and enqueue its new discoveries. Reject completion of an unclaimed or already completed URL. |
 | `recover()` | Return abandoned in-flight claims to queued state without losing payloads or terminal identities. Safe to repeat under exclusive scheduler ownership. |
 | `counts()` | Report consistent discovered, queued, in-flight, succeeded, failed, skipped, and mapped totals. |
@@ -156,13 +156,13 @@ Headers, request timeout and retries are configured on `Crawler::builder()`. Con
 
 The configured user agent is used for robots.txt decisions too. `header("user-agent", ...)` updates both identities; changing it through a request hook does not update the configured robots identity. Repeated headers replace previous values with the same name. Invalid names or values make `build()` fail. Headers reach robots.txt requests too.
 
-Basic authentication is configured on the transport; `bearer_token` sets an `Authorization: Bearer` header on the crawler. Explicit request authorization takes precedence over Basic authentication defaults. These defaults apply to every initial fetch, including robots.txt, not just the seed. Widen host scope cautiously.
+Basic authentication is configured on the transport; `bearer_token` sets an `Authorization: Bearer` header on the crawler. Explicit request authorization takes precedence over Basic authentication defaults. Like PHP, configured headers other than `User-Agent`, Basic authentication and default query parameters only go to the crawled site: the seed's host plus what `match_www` and `include_subdomains` admit, checked on every redirect hop and for robots.txt. `allow_external_links` does not widen this; `send_credentials_to_hosts` (PHP: `sendCredentialsToHosts`) names extra hosts. An `https` seed never sends them over `http`. `FetchRequest::credential_policy` carries this decision to transports.
 
-`cookie(url, value)` takes the URL the cookie belongs to and a Set-Cookie string, including domain/path attributes. For shared cookies, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Direct use of that type requires `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }`. Jar entries follow reqwest's domain/path rules. Keep credentials out of source control, output and logs.
+`cookie(url, value)` takes the URL the cookie belongs to and a Set-Cookie string, including domain/path attributes. For shared cookies, pass an `Arc<reqwest::cookie::Jar>` to `cookie_jar`. Direct use of that type requires `reqwest = { version = "0.12", default-features = false, features = ["cookies"] }`. Jar entries follow reqwest's domain/path rules. `cookie` marks cookies for `https` URLs `Secure`, like PHP's `cookies()` on an https crawl. Like PHP's `LimitedCookieJar`, responses may store at most 50 cookies per domain, 3,000 in total, 50 per response and 4,096 bytes per cookie; the counts are kept per fetcher. Response cookies for single-label domains and common `co.uk`-style second levels are refused unless that is the request host, using PHP's heuristic rather than the full public suffix list. Keep credentials out of source control, output and logs.
 
 ### Query parameters
 
-Default query parameters fill missing keys on each initial request. Existing keys, including duplicate and empty values, win. Repeated `query_parameters` calls replace defaults with the same key. Defaults also reach robots.txt, but are not reattached to redirects and do not rewrite the stored URL identity. Prefer headers over query-string secrets when supported.
+Default query parameters fill missing keys on each initial request. Existing keys, including duplicate and empty values, win. Repeated `query_parameters` calls replace defaults with the same key. Defaults only reach URLs the credential policy admits, including robots.txt, but are not reattached to redirects and do not rewrite the stored URL identity. Prefer headers over query-string secrets when supported.
 
 ### Timeouts and retries
 
@@ -196,9 +196,9 @@ Environment proxy settings are disabled. An explicit proxy requires `allow_priva
 
 Redirect targets must pass crawl policy. Robots access decisions and per-origin pacing apply to scheduled URLs, not intermediate redirect hops. Redirects do not first fetch the target origin's robots.txt or wait for its pacing lane. Robots.txt redirects must stay within their original origin.
 
-Authentication defaults and configured headers apply to every initial fetch, including robots.txt. Widening host scope can send credentials to other sites. Standard `Authorization`, `Cookie` and `Proxy-Authorization` headers are stripped on cross-origin redirects; arbitrary custom secret headers are not. Cookie-jar entries follow their own domain/path rules. Embedded URL credentials are rejected; use the authentication APIs instead.
+Authentication defaults and configured headers only go to the crawled site, checked on every fetch and redirect hop, including robots.txt. Standard `Authorization`, `Cookie` and `Proxy-Authorization` headers are also stripped on cross-origin redirects. Cookie-jar entries follow their own domain/path rules. Embedded URL credentials are rejected; use the authentication APIs instead.
 
-Custom fetchers and middleware returning cached responses must honor `FetchRequest` headers, timeout, redirect policy, `body_policy` and maximum bytes. Bound allocation while streaming. The scheduler adds an asynchronous deadline and checks returned body size, but cannot preempt blocking code or undo allocations already made. Browser traffic needs separate isolation; see [browser safety](#browser-safety).
+Custom fetchers and middleware returning cached responses must honor `FetchRequest` headers, timeout, redirect policy, credential policy, `body_policy` and maximum bytes. Bound allocation while streaming. The scheduler adds an asynchronous deadline and checks returned body size, but cannot preempt blocking code or undo allocations already made. Browser traffic needs separate isolation; see [browser safety](#browser-safety).
 
 ## Crawl behavior
 
@@ -230,11 +230,11 @@ Configure optional resource extraction on `HtmlExtractor` and pass it to the cra
 
 The first discovery determines `CrawlUrl::resource_type`. Successful pages expose `page.discovered.resource_type`; failures expose `url.resource_type`. `page.document.links` describes resources extracted from that response. Deduplication is by URL identity, not resource type. Broken-image 404s produce `Failed`, whose response retains status and body; transport failures have no response. Rust has no `foundUrls()` method; collect events instead.
 
-Links and resources respect a valid `<base href>`; otherwise they resolve against the final response URL.
+Links and resources respect a valid `<base href>`; otherwise they resolve against the final response URL. Because every relative reference repeats the base URL, at most 8 MiB of resolved URLs are extracted from one document; later links and resources are ignored.
 
 ### Malformed URLs
 
-Malformed references produce separate `MalformedUrl` events and do not suppress the containing page. They also appear in `document.malformed_links`. Within one document they deduplicate by raw URL and resource type, preserving the first link text. An anchor and an image with the same invalid URL produce two records. Only enabled types are reported. Anchor text is whitespace-normalized and capped at 512 characters; resources have no link text.
+Malformed references produce separate `MalformedUrl` events and do not suppress the containing page. They also appear in `document.malformed_links`. Within one document they deduplicate by raw URL and resource type, preserving the first link text. An anchor and an image with the same invalid URL produce two records. Only enabled types are reported. Anchor text is whitespace-normalized and capped at 512 characters, and excludes the text of nested links, like PHP; resources have no link text.
 
 Malformed references increment `Progress::malformed`, not network attempts or failed fetches, and are never enqueued. With robots enabled, document-level nofollow suppresses these events. Non-HTTP references are not crawl targets.
 
@@ -264,7 +264,7 @@ MIME filtering happens after fetching, optional rendering and response hooks. Un
 
 The allowlist matches exact media types case-insensitively, ignoring response parameters. Wildcards are unsupported. An empty list disables filtering; a missing Content-Type does not match a nonempty list of ordinary types.
 
-The allowlist is separate from extraction types. `HtmlExtractor` parses HTML/XHTML, supported XML sitemaps and responses with no media type. For HTML served as `text/plain`, use `also_parse_mime_type("text/plain")`. Register bare types without parameters; matching ignores case and response parameters. Other types have empty extracted documents. Include XML types in a response allowlist to process sitemaps.
+The allowlist is separate from extraction types. `HtmlExtractor` parses HTML/XHTML, supported XML sitemaps and responses with no media type. A response with no media type that starts with an XML declaration is parsed as XML, like PHP, so CDATA text never becomes links. For HTML served as `text/plain`, use `also_parse_mime_type("text/plain")`. Register bare types without parameters; matching ignores case and response parameters. Other types have empty extracted documents. Include XML types in a response allowlist to process sitemaps.
 
 To retain successful images, scripts and stylesheets, leave the allowlist empty. Their `Page` events retain status, body and discovery data without parsing those assets as HTML.
 
@@ -292,11 +292,11 @@ With robots enabled, noindex produces `Skipped` with reason `"noindex"` after fe
 
 ## Setting crawl limits
 
-Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication, so concurrent crawling need not find a page's shortest path.
+Pages at the maximum depth are fetched, but their discoveries are not scheduled. Sitemap discoveries preserve depth rather than adding an HTML-link level; discovery scheduling still stops at maximum depth. First discovery wins deduplication. With a depth limit, deeper jobs wait for every shallower job to complete, like PHP, so the recorded depth is the shortest path even with concurrency. URLs longer than 8192 bytes are refused by crawl policy, as discoveries, seeds and redirect targets.
 
 Execution and cumulative page/time limits default to unlimited. When combined, the tighter remaining budget wins. Zero pages is valid and fetches nothing. Reaching a limit with work remaining emits `PageLimit` or `TimeLimit` in `Finished`; also inspect its `error` for scheduler/storage failures.
 
-Page budgets count URL jobs, including HTTP/transport failures, MIME skips and noindex skips. Retries stay within one job. Scope, depth and robots refusals before fetching consume no attempt; neither do robots requests. Attempt slots are reserved before concurrent work to prevent overshoot.
+Page budgets count URL jobs, including HTTP/transport failures, MIME skips and noindex skips. Retries stay within one job. Scope, depth and robots refusals before fetching consume no attempt; neither do robots requests. Attempt slots are reserved before concurrent work to prevent overshoot. Once attempted plus queued URLs reach `max_pages_total`, further discoveries are not queued, and an exhausted total budget finishes with `PageLimit` even with an empty queue.
 
 The total limit requires reusing the same store. Reopen a checkpoint only after the previous stream ends, using the same seed and desired configuration. Never run crawls concurrently against the same shared store. Examples combining limits assume a fresh checkpoint and enough discoverable URLs.
 
@@ -334,7 +334,7 @@ Same-host scope does not restrict schemes or ports and does not disable network 
 
 Policies are synchronous; do not block on network/database calls. Scope and policy are checked before enqueueing and again on resumed work. The built-in transport checks redirect destinations too.
 
-`include`, `exclude` and `always_crawl` accept regular expressions; their `_glob` variants accept globs. Patterns match the full URL string, and invalid patterns make `build()` fail. When includes exist, at least one must match. Exclusions win over includes, and custom policy must agree, unless an always-crawl rule matches. Always-crawl overrides do not bypass depth, body-size, timeout or network limits, or document robots directives.
+`include`, `exclude` and `always_crawl` accept regular expressions; their `_glob` variants accept globs. Patterns match the full URL string, and invalid patterns make `build()` fail. Patterns, robots rules and policies see the normalized URL, with percent-encoded unreserved characters decoded. When includes exist, at least one must match. Exclusions win over includes, and custom policy must agree, unless an always-crawl rule matches. Always-crawl overrides do not bypass depth, body-size, timeout or network limits, or document robots directives.
 
 ## Handling crawl responses
 

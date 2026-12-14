@@ -2,6 +2,22 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## 0.3.0 - 2026-12-14
+
+- Only fetch robots.txt for sitemap discovery when the seed is in crawl scope.
+- Refuse URLs longer than 8192 bytes, including seeds and redirect targets, so retained URL identities stay bounded.
+- Stop queueing discoveries once attempted plus queued URLs reach `max_pages_total`; an exhausted total budget now finishes with `PageLimit`.
+- Check scope patterns, policies and robots.txt rules against URLs with percent-encoded unreserved characters decoded.
+- Only send configured headers (other than `User-Agent`), Basic authentication and default query parameters to the crawled site, checked on every redirect hop, and never over `http` on an `https` crawl. Add `CrawlerBuilder::send_credentials_to_hosts` for extra hosts. `HttpFetcherBuilder::cookie` marks cookies for `https` URLs `Secure`. **Breaking:** `FetchRequest` has a new public `credential_policy` field.
+- Limit the cookies that responses can store: 50 per domain, 3,000 in total, 50 per response and 4,096 bytes per cookie.
+- Refuse response cookies set for a public suffix such as `Domain=com` or `Domain=co.uk`.
+- Parse responses without a `Content-Type` that start with an XML declaration as XML, so CDATA text never becomes links.
+- Extract at most 8 MiB of resolved URLs per document, so a long `<base href>` cannot multiply into unbounded memory.
+- Exclude the text of nested links from a link's text, so deeply nested links no longer take quadratic time.
+- Deduplicate malformed links with a set instead of a linear scan, so pages full of malformed links no longer take quadratic time.
+- Never render 3xx responses, since a browser would follow the redirect outside crawl policy.
+- With a depth limit, start deeper jobs only after every shallower job completes, so concurrent crawls record each page's shortest depth.
+
 ## 0.2.6 - 2026-12-14
 
 - Update htmd to 0.7, html5ever to 0.40.1 and lol_html to 3.0.3.

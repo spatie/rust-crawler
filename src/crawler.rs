@@ -1,5 +1,6 @@
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{BTreeMap, HashMap},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -44,6 +45,11 @@ impl UrlPattern {
     }
 }
 
+/// Every discovered URL identity is retained until the crawl ends, so page and
+/// time limits only bound memory when URL length is bounded too. RFC 9110
+/// recommends supporting at least 8000 octets; common servers reject longer lines.
+const MAX_URL_LENGTH: usize = 8192;
+
 /// Same-host by default. Explicit external access does not bypass network guards.
 #[derive(Clone)]
 struct Scope {
@@ -65,28 +71,55 @@ impl Scope {
     }
 }
 
+/// Patterns, robots rules and policies must judge the URL a server reads, not
+/// one of its spellings. The url crate already lowercases hosts and removes
+/// default ports and dot segments; this also decodes percent-encoded unreserved
+/// characters, so `/%61dmin` is checked as `/admin`.
+fn normalized(url: &Url) -> Cow<'_, Url> {
+    let rest = &url[url::Position::BeforePath..];
+    if !rest.contains('%') {
+        return Cow::Borrowed(url);
+    }
+    let bytes = rest.as_bytes();
+    let mut decoded = String::with_capacity(rest.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = |byte: u8| (byte as char).to_digit(16);
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) = (hex(bytes[index + 1]), hex(bytes[index + 2]))
+        {
+            let value = (high * 16 + low) as u8;
+            if value.is_ascii_alphanumeric() || b"-._~".contains(&value) {
+                decoded.push(value as char);
+            } else {
+                decoded.push_str(&format!("%{value:02X}"));
+            }
+            index += 3;
+            continue;
+        }
+        decoded.push(bytes[index] as char);
+        index += 1;
+    }
+    Url::parse(&format!("{}{decoded}", &url[..url::Position::BeforePath]))
+        .map_or(Cow::Borrowed(url), Cow::Owned)
+}
+
 impl CrawlPolicy for Scope {
     fn should_crawl(&self, url: &Url) -> bool {
+        let url = &*normalized(url);
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
             || !url.username().is_empty()
             || url.password().is_some()
+            || url.as_str().len() > MAX_URL_LENGTH
         {
             return false;
         }
         if self.always(url) {
             return true;
         }
-        let base = self.seed.host_str().unwrap_or("");
-        let host = url.host_str().unwrap_or("");
-        let base_without_www = base.strip_prefix("www.").unwrap_or(base);
-        let host_without_www = host.strip_prefix("www.").unwrap_or(host);
-        let same_host = host == base || (self.match_www && host_without_www == base_without_www);
-        let subdomain = self.subdomains
-            && host_without_www
-                .strip_suffix(base_without_www)
-                .is_some_and(|prefix| prefix.ends_with('.'));
-        (self.external || same_host || subdomain)
+        (self.external || site_host(&self.seed, url, self.match_www, self.subdomains))
             && !self
                 .excludes
                 .iter()
@@ -100,6 +133,44 @@ impl CrawlPolicy for Scope {
                 .policy
                 .as_ref()
                 .is_none_or(|policy| policy.should_crawl(url))
+    }
+}
+
+/// Whether a URL's host is the seed's, or one that `match_www` or
+/// `include_subdomains` admits.
+fn site_host(seed: &Url, url: &Url, match_www: bool, subdomains: bool) -> bool {
+    let base = seed.host_str().unwrap_or("");
+    let host = url.host_str().unwrap_or("");
+    let base_without_www = base.strip_prefix("www.").unwrap_or(base);
+    let host_without_www = host.strip_prefix("www.").unwrap_or(host);
+    let same_host = host == base || (match_www && host_without_www == base_without_www);
+    let subdomain = subdomains
+        && host_without_www
+            .strip_suffix(base_without_www)
+            .is_some_and(|prefix| prefix.ends_with('.'));
+    same_host || subdomain
+}
+
+/// Credentials go only to the crawled site and the hosts named with
+/// `send_credentials_to_hosts`, never over http when the seed uses https.
+/// Widening crawl scope with `allow_external_links` does not widen this.
+struct CredentialScope {
+    seed: Url,
+    match_www: bool,
+    subdomains: bool,
+    hosts: Vec<String>,
+}
+
+impl CrawlPolicy for CredentialScope {
+    fn should_crawl(&self, url: &Url) -> bool {
+        if !matches!(url.scheme(), "http" | "https")
+            || (self.seed.scheme() == "https" && url.scheme() != "https")
+        {
+            return false;
+        }
+        let host = url.host_str().unwrap_or("");
+        self.hosts.iter().any(|allowed| allowed == host)
+            || site_host(&self.seed, url, self.match_www, self.subdomains)
     }
 }
 
@@ -123,6 +194,8 @@ struct Config {
     retry_delay: Duration,
     retry_backoff: Option<RetryBackoff>,
     headers: HeaderMap,
+    credential_hosts: Vec<String>,
+    credentials: Arc<dyn CrawlPolicy>,
     user_agent: String,
     mime_types: Vec<String>,
     fetcher: Arc<dyn Fetcher>,
@@ -221,6 +294,8 @@ impl Crawler {
                 retry_delay: Duration::from_millis(500),
                 retry_backoff: None,
                 headers,
+                credential_hosts: Vec::new(),
+                credentials: Arc::new(|_: &Url| false),
                 user_agent,
                 mime_types: Vec::new(),
                 fetcher: Arc::new(HttpFetcher::builder().build()?),
@@ -513,6 +588,29 @@ impl CrawlerBuilder {
         }
         self
     }
+    /// Also send credentials to these hosts. By default, headers other than
+    /// `User-Agent`, Basic authentication and default query parameters only go
+    /// to the seed's host plus what `match_www` and `include_subdomains` admit.
+    pub fn send_credentials_to_hosts(
+        mut self,
+        hosts: impl IntoIterator<Item = impl AsRef<str>>,
+    ) -> Self {
+        for host in hosts {
+            let host = host.as_ref().trim();
+            match Url::parse(&format!("http://{host}/")) {
+                Ok(url) if url.host_str().is_some() && url.path() == "/" => self
+                    .config
+                    .credential_hosts
+                    .push(url.host_str().unwrap_or_default().to_owned()),
+                _ => {
+                    self.error = Some(Error::Configuration(format!(
+                        "invalid credential host {host:?}"
+                    )))
+                }
+            }
+        }
+        self
+    }
     pub fn bearer_token(self, token: &str) -> Self {
         self.header("authorization", &format!("Bearer {token}"))
     }
@@ -589,7 +687,13 @@ impl CrawlerBuilder {
         self.config.observers.push(Arc::new(observer));
         self
     }
-    pub fn build(self) -> Result<Crawler> {
+    pub fn build(mut self) -> Result<Crawler> {
+        self.config.credentials = Arc::new(CredentialScope {
+            seed: self.config.seed.clone(),
+            match_www: self.config.scope.match_www,
+            subdomains: self.config.scope.subdomains,
+            hosts: self.config.credential_hosts.clone(),
+        });
         if let Some(error) = self.error {
             return Err(error);
         }
@@ -774,13 +878,11 @@ impl Engine {
             )
             .min();
         if limit == Some(0) {
-            return Ok(if self.config.store.counts().await?.queued > 0 {
-                FinishReason::PageLimit
-            } else {
-                FinishReason::Completed
-            });
+            return self.out_of_work().await;
         }
-        if self.config.discover_sitemaps {
+        // An out-of-scope seed is never fetched, so its robots.txt must not be either:
+        // that request would carry the configured headers to the seed's host.
+        if self.config.discover_sitemaps && self.config.scope.should_crawl(&self.config.seed) {
             let origin = self.origin(&self.config.seed).await?;
             let robots = robots(&self.config, &origin, &self.config.seed).await;
             let mut sitemaps = robots.sitemaps.clone();
@@ -808,6 +910,12 @@ impl Engine {
         }
         let mut in_flight = FuturesUnordered::new();
         let mut scheduled = 0usize;
+        // A URL keeps the depth of its first discovery. With a depth limit that
+        // must be its shortest path, so a deeper URL only starts once every
+        // shallower job has completed and queued its links. Until then, the
+        // claimed deeper URL is held here.
+        let mut held: Option<CrawlUrl> = None;
+        let mut depths = BTreeMap::<usize, usize>::new();
         loop {
             if let Some(condition) = &self.config.stop_when
                 && condition(&self.progress().await?)
@@ -817,8 +925,12 @@ impl Engine {
             while in_flight.len() < self.config.concurrency
                 && limit.is_none_or(|limit| scheduled < limit)
             {
-                let Some(url) = self.config.store.claim().await? else {
-                    break;
+                let url = match held.take() {
+                    Some(url) => url,
+                    None => match self.config.store.claim().await? {
+                        Some(url) => url,
+                        None => break,
+                    },
                 };
                 if !self.config.scope.should_crawl(&url.url)
                     || self.config.max_depth.is_some_and(|depth| url.depth > depth)
@@ -838,21 +950,32 @@ impl Engine {
                     .await;
                     continue;
                 }
+                if self.config.max_depth.is_some()
+                    && depths
+                        .first_key_value()
+                        .is_some_and(|(shallowest, _)| url.depth > *shallowest)
+                {
+                    held = Some(url);
+                    break;
+                }
                 let origin = self.origin(&url.url).await?;
                 let config = &self.config;
                 scheduled += 1;
+                *depths.entry(url.depth).or_default() += 1;
                 in_flight.push(async move {
                     let result = process(config, origin, &url).await;
                     (url, result)
                 });
             }
             let Some((url, mut result)) = in_flight.next().await else {
-                return Ok(if self.config.store.counts().await?.queued > 0 {
-                    FinishReason::PageLimit
-                } else {
-                    FinishReason::Completed
-                });
+                return self.out_of_work().await;
             };
+            if let Some(count) = depths.get_mut(&url.depth) {
+                *count -= 1;
+                if *count == 0 {
+                    depths.remove(&url.depth);
+                }
+            }
             let mut stop = false;
             if let Some(handler) = &self.config.handler {
                 match &mut result {
@@ -898,6 +1021,7 @@ impl Engine {
                 }
                 _ => Vec::new(),
             };
+            let discoveries = self.within_total_budget(discoveries).await?;
             let outcome = match &result {
                 Work::Page(page) if self.config.respect_robots && !page.document.may_index => {
                     Outcome::Skipped
@@ -978,6 +1102,36 @@ impl Engine {
         }
     }
 
+    /// Discoveries beyond an exhausted total budget are not queued, so an empty
+    /// queue does not mean the crawl is complete in that case.
+    async fn out_of_work(&self) -> Result<FinishReason> {
+        let exhausted = match self.config.max_pages_total {
+            Some(total) => self.config.store.budget().await?.attempted >= total,
+            None => false,
+        };
+        Ok(
+            if exhausted || self.config.store.counts().await?.queued > 0 {
+                FinishReason::PageLimit
+            } else {
+                FinishReason::Completed
+            },
+        )
+    }
+
+    /// URLs beyond the cumulative page budget would never be fetched. Stop
+    /// queueing them once attempted plus queued URLs fill that budget, so a
+    /// linked host cannot grow the frontier without bound.
+    async fn within_total_budget(&self, mut discoveries: Vec<CrawlUrl>) -> Result<Vec<CrawlUrl>> {
+        if let Some(total) = self.config.max_pages_total
+            && !discoveries.is_empty()
+        {
+            let attempted = self.config.store.budget().await?.attempted;
+            let queued = self.config.store.counts().await?.queued;
+            discoveries.truncate(total.saturating_sub(attempted.saturating_add(queued)));
+        }
+        Ok(discoveries)
+    }
+
     async fn origin(&self, url: &Url) -> Result<Arc<Origin>> {
         let mut origins = self.origins.lock().await;
         let key = url.origin().ascii_serialization();
@@ -1013,13 +1167,23 @@ async fn pace(config: &Config, origin: &Origin, url: &Url, robots_delay: Duratio
 }
 
 fn request(config: &Config, url: Url) -> FetchRequest {
+    let headers = if config.credentials.should_crawl(&url) {
+        config.headers.clone()
+    } else {
+        config
+            .headers
+            .get(USER_AGENT)
+            .map(|user_agent| HeaderMap::from_iter([(USER_AGENT, user_agent.clone())]))
+            .unwrap_or_default()
+    };
     FetchRequest {
         url,
-        headers: config.headers.clone(),
+        headers,
         max_bytes: config.max_bytes,
         body_policy: config.body_policy,
         timeout: config.timeout,
         redirect_policy: config.scope.clone(),
+        credential_policy: config.credentials.clone(),
     }
 }
 
@@ -1081,7 +1245,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
     } else {
         None
     };
-    if rules.is_some_and(|robot| !robot.allowed(url.url.as_str())) {
+    if rules.is_some_and(|robot| !robot.allowed(normalized(&url.url).as_str())) {
         return Work::Skipped {
             reason: "robots.txt".into(),
             attempts: 0,
@@ -1117,7 +1281,7 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
             );
         }
         if !config.scope.always(&request.url)
-            && rules.is_some_and(|robot| !robot.allowed(request.url.as_str()))
+            && rules.is_some_and(|robot| !robot.allowed(normalized(&request.url).as_str()))
         {
             return Work::Skipped {
                 reason: "robots.txt".into(),
@@ -1198,8 +1362,11 @@ async fn process(config: &Config, origin: Arc<Origin>, url: &CrawlUrl) -> Work {
                         || text.contains("enable JavaScript")))
         }
     };
+    // A redirect that reaches this point was not followed. A browser would
+    // follow it anyway, also outside the crawl scope, so it is never rendered.
     if let Some(renderer) = &config.renderer
         && render
+        && !response.is_redirect()
         && (response.content_type().is_empty() || response.content_type().starts_with("text/html"))
     {
         let start = Instant::now();

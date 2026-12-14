@@ -125,4 +125,4 @@ let mut crawl = Crawler::builder_with_scheme("example.com", "http")?
 
 ## Host scope
 
-Scope defaults to the seed's exact hostname, across schemes and ports. Widening it can leak credentials; read [network safety](configuring-requests.md#network-safety) first.
+Scope defaults to the seed's exact hostname, across schemes and ports. `match_www` and `include_subdomains` also widen which hosts [receive credentials](configuring-requests.md#which-hosts-receive-credentials); `allow_external_links` does not.

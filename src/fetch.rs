@@ -1,8 +1,8 @@
 use std::{
     borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use reqwest::{
     Client,
     cookie::Jar,
-    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION},
+    header::{AUTHORIZATION, HeaderMap, HeaderName, HeaderValue, LOCATION, USER_AGENT},
     redirect::Policy,
 };
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,10 @@ pub struct FetchRequest {
     pub body_policy: ResponseBodyPolicy,
     pub timeout: Duration,
     pub redirect_policy: Arc<dyn CrawlPolicy>,
+    /// URLs that may receive credentials: request headers other than
+    /// `User-Agent`, Basic authentication and default query parameters.
+    /// Checked for the initial URL and again for every redirect hop.
+    pub credential_policy: Arc<dyn CrawlPolicy>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -303,25 +307,39 @@ impl HttpFetcherBuilder {
         self
     }
 
-    /// Applied only to the original origin. Explicit request authorization wins.
+    /// Applied only to URLs that the request's credential policy admits, on
+    /// every redirect hop. Explicit request authorization wins.
     pub fn basic_auth(mut self, username: impl Into<String>, password: impl Into<String>) -> Self {
         self.basic_auth = Some((username.into(), password.into()));
         self
     }
 
     /// Share cookies with other fetchers or pre-seed using `Jar::add_cookie_str`.
+    /// Cookies that responses set are limited per response, per cookie, per
+    /// domain and in total; cookies the application adds are not.
     pub fn cookie_jar(mut self, jar: Arc<Jar>) -> Self {
         self.cookie_jar = jar;
         self
     }
 
     /// Add a Set-Cookie string scoped to a URL, using reqwest's cookie rules.
+    /// A cookie for an `https` URL is marked `Secure`, so it is never sent over http.
     pub fn cookie(self, url: &Url, cookie: &str) -> Self {
-        self.cookie_jar.add_cookie_str(cookie, url);
+        let secure = cookie
+            .split(';')
+            .skip(1)
+            .any(|attribute| attribute.trim().eq_ignore_ascii_case("secure"));
+        if url.scheme() == "https" && !secure {
+            self.cookie_jar
+                .add_cookie_str(&format!("{cookie}; Secure"), url);
+        } else {
+            self.cookie_jar.add_cookie_str(cookie, url);
+        }
         self
     }
 
-    /// Defaults apply to the initial URL only; existing URL keys always win.
+    /// Defaults apply to the initial URL only, when the request's credential
+    /// policy admits it; existing URL keys always win.
     pub fn query_parameters<K, V>(mut self, parameters: impl IntoIterator<Item = (K, V)>) -> Self
     where
         K: Into<String>,
@@ -346,7 +364,10 @@ impl HttpFetcherBuilder {
         let mut client = Client::builder()
             .redirect(Policy::none())
             .connect_timeout(self.connect_timeout)
-            .cookie_provider(self.cookie_jar)
+            .cookie_provider(Arc::new(LimitedJar {
+                jar: self.cookie_jar,
+                stored: Mutex::default(),
+            }))
             .no_proxy()
             .danger_accept_invalid_certs(self.accept_invalid_certificates)
             .dns_resolver(Arc::new(GuardedResolver {
@@ -380,6 +401,117 @@ impl HttpFetcherBuilder {
             });
         }
         Ok(HttpFetcher { inner })
+    }
+}
+
+/// All hosts of a crawl share one cookie jar for the whole crawl, so responses
+/// may only store a bounded number of cookies in it: the RFC 6265 section 6.1
+/// minimums of 50 per domain, 3000 in total and 4096 bytes per cookie, and at
+/// most 50 `Set-Cookie` headers per response. The counts are this fetcher's own
+/// bookkeeping of what it stored; cookies added to the jar directly are not limited.
+struct LimitedJar {
+    jar: Arc<Jar>,
+    stored: Mutex<HashMap<String, HashSet<(String, String)>>>,
+}
+
+const MAX_COOKIES: usize = 3000;
+const MAX_COOKIES_PER_DOMAIN: usize = 50;
+const MAX_COOKIES_PER_RESPONSE: usize = 50;
+const MAX_COOKIE_LENGTH: usize = 4096;
+
+impl LimitedJar {
+    /// Whether to store a Set-Cookie header, updating the bookkeeping.
+    fn admit(&self, header: &HeaderValue, url: &Url) -> bool {
+        if header.len() > MAX_COOKIE_LENGTH {
+            return false;
+        }
+        let Ok(header) = header.to_str() else {
+            return false;
+        };
+        let mut parts = header.split(';');
+        let Some((name, _)) = parts.next().and_then(|pair| pair.split_once('=')) else {
+            return false;
+        };
+        let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+        let mut domain = host.clone();
+        let mut path = None;
+        let mut removed = false;
+        for attribute in parts {
+            let (key, value) = attribute.split_once('=').unwrap_or((attribute, ""));
+            let (key, value) = (key.trim(), value.trim());
+            if key.eq_ignore_ascii_case("domain") && !value.is_empty() {
+                domain = value.trim_start_matches('.').to_ascii_lowercase();
+            } else if key.eq_ignore_ascii_case("path") && value.starts_with('/') {
+                path = Some(value.to_owned());
+            } else if key.eq_ignore_ascii_case("max-age") {
+                removed = value.parse::<i64>().is_ok_and(|age| age <= 0);
+            }
+        }
+        // The store would refuse a domain the request host is not within.
+        if host != domain && (!host.ends_with(&format!(".{domain}")) || public_suffix(&domain)) {
+            return false;
+        }
+        let path = path.unwrap_or_else(|| match url.path().rfind('/') {
+            Some(0) | None => "/".to_owned(),
+            Some(index) => url.path()[..index].to_owned(),
+        });
+        let key = (path, name.trim().to_owned());
+        let Ok(mut stored) = self.stored.lock() else {
+            return false;
+        };
+        if removed {
+            if let Some(cookies) = stored.get_mut(&domain) {
+                cookies.remove(&key);
+            }
+            return true;
+        }
+        if stored
+            .get(&domain)
+            .is_some_and(|cookies| cookies.contains(&key))
+        {
+            return true;
+        }
+        let total: usize = stored.values().map(HashSet::len).sum();
+        let cookies = stored.entry(domain).or_default();
+        if cookies.len() >= MAX_COOKIES_PER_DOMAIN || total >= MAX_COOKIES {
+            return false;
+        }
+        cookies.insert(key);
+        true
+    }
+}
+
+/// Browsers refuse a cookie whose Domain is a public suffix, such as `com`,
+/// because every site under it would receive it. reqwest's default jar has no
+/// suffix list, and all crawled sites share one jar. Without the full public
+/// suffix list, single labels and common `co.uk`-style second levels are
+/// refused, like the PHP crawler does. A host can still set its own cookies.
+fn public_suffix(domain: &str) -> bool {
+    let labels: Vec<_> = domain.split('.').collect();
+    match labels.as_slice() {
+        [_] => true,
+        [second, top] => {
+            top.len() == 2
+                && [
+                    "ac", "co", "com", "edu", "gov", "net", "org", "or", "ne", "go",
+                ]
+                .contains(second)
+        }
+        _ => false,
+    }
+}
+
+impl reqwest::cookie::CookieStore for LimitedJar {
+    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+        let admitted: Vec<_> = headers
+            .take(MAX_COOKIES_PER_RESPONSE)
+            .filter(|header| self.admit(header, url))
+            .collect();
+        self.jar.set_cookies(&mut admitted.into_iter(), url);
+    }
+
+    fn cookies(&self, url: &Url) -> Option<HeaderValue> {
+        self.jar.cookies(url)
     }
 }
 
@@ -436,23 +568,39 @@ impl Fetcher for HttpTransport {
             let started = Instant::now();
             let mut redirect_ms = 0;
             let mut url = request.url.clone();
-            let explicit_keys: HashSet<String> =
-                url.query_pairs().map(|(key, _)| key.into_owned()).collect();
-            for (key, value) in &self.query_defaults {
-                if !explicit_keys.contains(key) {
-                    url.query_pairs_mut().append_pair(key, value);
+            if request.credential_policy.should_crawl(&url) {
+                let explicit_keys: HashSet<String> =
+                    url.query_pairs().map(|(key, _)| key.into_owned()).collect();
+                for (key, value) in &self.query_defaults {
+                    if !explicit_keys.contains(key) {
+                        url.query_pairs_mut().append_pair(key, value);
+                    }
                 }
             }
             let origin = request.url.origin();
             let mut redirects = Vec::new();
-            let mut headers = request.headers.clone();
-            if let Some(authorization) = &self.authorization {
-                headers
-                    .entry(AUTHORIZATION)
-                    .or_insert(authorization.clone());
-            }
             loop {
                 validate_url(&url)?;
+                // Credentials are decided again for every hop, so a redirect to a
+                // host without them, or to http on an https crawl, gets none.
+                let mut headers = HeaderMap::new();
+                if request.credential_policy.should_crawl(&url) {
+                    headers.clone_from(&request.headers);
+                    if let Some(authorization) = &self.authorization {
+                        headers
+                            .entry(AUTHORIZATION)
+                            .or_insert(authorization.clone());
+                    }
+                } else if let Some(user_agent) = request.headers.get(USER_AGENT) {
+                    headers.insert(USER_AGENT, user_agent.clone());
+                }
+                // Standard credentials never cross origins, even when a custom
+                // credential policy admits the destination.
+                if url.origin() != origin {
+                    headers.remove(AUTHORIZATION);
+                    headers.remove(reqwest::header::COOKIE);
+                    headers.remove(reqwest::header::PROXY_AUTHORIZATION);
+                }
                 // IP literals bypass reqwest's resolver, so check them here too.
                 if let Some(host) = url.host() {
                     let ip = match host {
@@ -469,7 +617,7 @@ impl Fetcher for HttpTransport {
                 let response = self
                     .client
                     .get(url.clone())
-                    .headers(headers.clone())
+                    .headers(headers)
                     .send()
                     .await
                     .map_err(request_error)?;
@@ -488,11 +636,6 @@ impl Fetcher for HttpTransport {
                         .map_err(|e| Error::Request(e.to_string()))?;
                     if !request.redirect_policy.should_crawl(&next) {
                         return Err(Error::Policy("redirect refused by crawl policy".into()));
-                    }
-                    if next.origin() != origin {
-                        headers.remove(reqwest::header::AUTHORIZATION);
-                        headers.remove(reqwest::header::COOKIE);
-                        headers.remove(reqwest::header::PROXY_AUTHORIZATION);
                     }
                     redirects.push(next.clone());
                     url = next;
@@ -617,4 +760,35 @@ impl reqwest::dns::Resolve for GuardedResolver {
 pub fn header_value(value: &str) -> Result<HeaderValue> {
     HeaderValue::from_str(value)
         .map_err(|_| Error::Configuration("invalid request header value".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::cookie::CookieStore;
+
+    use super::*;
+
+    #[test]
+    fn responses_cannot_set_cookies_for_a_public_suffix() {
+        let jar = Arc::new(Jar::default());
+        let store = LimitedJar {
+            jar: jar.clone(),
+            stored: Mutex::default(),
+        };
+        let url = Url::parse("https://shop.example.co.uk/").unwrap();
+        let headers = [
+            "tld=1; Domain=uk",
+            "second=2; Domain=co.uk",
+            "parent=3; Domain=example.co.uk",
+            "own=4",
+        ]
+        .map(HeaderValue::from_static);
+        store.set_cookies(&mut headers.iter(), &url);
+        let other = Url::parse("https://victim.co.uk/").unwrap();
+        assert!(jar.cookies(&other).is_none());
+        let cookies = jar.cookies(&url).unwrap();
+        let mut cookies: Vec<_> = cookies.to_str().unwrap().split("; ").collect();
+        cookies.sort();
+        assert_eq!(cookies, ["own=4", "parent=3"]);
+    }
 }

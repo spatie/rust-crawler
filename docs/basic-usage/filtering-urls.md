@@ -148,3 +148,5 @@ let mut crawl = Crawler::builder("https://example.com")?
 `exclude_glob` patterns block matching URLs from being added to the crawl queue, regardless of what the crawl policy returns. When a URL matches both an `always_crawl_glob` and an `exclude_glob` pattern, `always_crawl_glob` wins.
 
 Always-crawl rules do not bypass network or resource limits or document-level robots directives.
+
+Patterns, `robots.txt` rules and your crawl policy see each URL in a normalized form, the way it is requested: the host in lower case, without a fragment, a default port or dot segments, with an empty path written as `/`, and with percent-encoded letters, digits and `-._~` decoded. So `http://STATUS.example.com:80/%61dmin` is matched as `http://status.example.com/admin`. Events still carry the URL as it was found.

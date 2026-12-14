@@ -730,3 +730,76 @@ fn identifies_empty_sitemaps_and_distinguishes_nested_indexes_from_page_targets(
     assert!(!Document::default().is_sitemap);
     assert!(!serde_json::from_str::<Document>("{}").unwrap().is_sitemap);
 }
+
+#[test]
+fn xml_without_a_media_type_is_never_parsed_as_html() {
+    let base = Url::parse("https://example.test/").unwrap();
+    for prefix in ["", "\u{feff}", "\n  "] {
+        let body = format!(
+            "{prefix}<?xml version=\"1.0\"?><rss><item><description><![CDATA[x> <a href=\"https://evil.test/\">y]]></description></item></rss>"
+        );
+        let document = HtmlExtractor::default().extract(&body, &base, "").unwrap();
+        assert!(document.links.is_empty(), "{:?}", document.links);
+    }
+    let sitemap = "<?xml version=\"1.0\"?><urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"><url><loc>https://example.test/a</loc></url></urlset>";
+    let document = HtmlExtractor::default()
+        .extract(sitemap, &base, "")
+        .unwrap();
+    assert!(document.is_sitemap);
+    assert_eq!(document.links[0].url.as_str(), "https://example.test/a");
+}
+
+#[test]
+fn a_long_base_href_cannot_multiply_into_unbounded_urls() {
+    let links: String = (0..1500).map(|i| format!("<a href='{i}'>l</a>")).collect();
+    let body = format!(
+        "<base href='https://origin.test/{}/'>{links}",
+        "a".repeat(100_000)
+    );
+    let document = extract(HtmlExtractor::default(), &body);
+    let bytes: usize = document
+        .links
+        .iter()
+        .map(|link| link.url.as_str().len())
+        .sum();
+    assert!(!document.links.is_empty());
+    assert!(bytes <= 8 * 1024 * 1024 + 100_100, "{bytes}");
+}
+
+#[test]
+fn nested_link_text_belongs_to_the_innermost_link_only() {
+    let document = extract(
+        HtmlExtractor::default(),
+        "<svg><a href='/outer'>outer <g>text</g><a href='/inner'>inner</a> tail</a></svg>",
+    );
+    let text: Vec<_> = document
+        .links
+        .iter()
+        .map(|link| (link.url.path(), link.link_text.as_deref()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("/outer", Some("outer text tail")),
+            ("/inner", Some("inner"))
+        ]
+    );
+    // Deep nesting stays linear instead of walking every subtree per link.
+    let nested = format!("<svg>{}</svg>", "<a href='/x'>".repeat(20_000));
+    let started = std::time::Instant::now();
+    extract(HtmlExtractor::default(), &nested);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn many_malformed_links_are_deduplicated_in_linear_time() {
+    let body: String = (0..60_000)
+        .map(|i| format!("<a href='http://:{i}'>m</a>"))
+        .chain(std::iter::once("<a href='http://:0'>again</a>".to_owned()))
+        .collect();
+    let started = std::time::Instant::now();
+    let document = extract(HtmlExtractor::default(), &body);
+    assert_eq!(document.malformed_links.len(), 60_000);
+    assert_eq!(document.malformed_links[0].link_text.as_deref(), Some("m"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

@@ -48,6 +48,7 @@ fn request(url: Url) -> FetchRequest {
         body_policy: Default::default(),
         timeout: Duration::from_secs(15),
         redirect_policy: Arc::new(|_: &Url| true),
+        credential_policy: Arc::new(|_: &Url| true),
     }
 }
 

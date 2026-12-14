@@ -11,6 +11,11 @@ use crate::{Error, Result};
 
 mod streaming;
 
+/// Every relative link repeats the base URL, so the resolved URLs of a page
+/// can take far more memory than the page itself. Links beyond this many bytes
+/// of resolved URLs per document are dropped.
+const MAX_URL_BYTES_PER_DOCUMENT: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceType {
@@ -237,9 +242,13 @@ impl HtmlExtractor {
         document.metadata.canonical =
             canonical_href.and_then(|href| resolve_http_url(&base, href).ok().flatten());
 
-        let mut seen = HashSet::new();
+        let mut seen = Seen::default();
+        let mut remaining_url_bytes = MAX_URL_BYTES_PER_DOCUMENT;
         for element in elements {
             let mut add = |value: &str, resource_type, link_text| {
+                if remaining_url_bytes == 0 {
+                    return;
+                }
                 if resource_type != ResourceType::Link && !self.resources.contains(&resource_type) {
                     return;
                 }
@@ -250,6 +259,9 @@ impl HtmlExtractor {
                     return;
                 }
                 let resolved = resolve_http_url(&base, value);
+                if let Ok(Some(url)) = &resolved {
+                    remaining_url_bytes = remaining_url_bytes.saturating_sub(url.as_str().len());
+                }
                 if resource_type == ResourceType::Link
                     && match &resolved {
                         Ok(Some(url)) => url.path().contains("/tel:"),
@@ -415,6 +427,13 @@ impl Extractor for HtmlExtractor {
         if self.additional_html_mime_types.contains(&mime) {
             return self.extract_html(body, base_url);
         }
+        // HTML has no CDATA sections, so XML parsed as HTML would turn escaped
+        // text inside them into elements. Without a media type, an XML
+        // declaration (also after a byte order mark or whitespace) means XML.
+        let xml = body.trim_start_matches(['\u{feff}', ' ', '\t', '\r', '\n']);
+        if mime.is_empty() && xml.starts_with("<?xml") {
+            return extract_sitemap(xml, base_url);
+        }
         match mime.as_str() {
             "" | "text/html" | "application/xhtml+xml" => self.extract_html(body, base_url),
             "application/xml" | "text/xml" => extract_sitemap(body, base_url),
@@ -460,10 +479,46 @@ impl<'a> Element<'a> {
 
     fn text(self, limit: usize) -> Option<String> {
         match self {
-            Self::Dom(element) => bounded_text(element.text(), limit),
+            Self::Dom(element) => bounded_text(own_text(element), limit),
             Self::Stream(element) => bounded_text([element.text.as_str()], limit),
         }
     }
+}
+
+/// The text of an element, read lazily so it stops at the length limit. Text
+/// of a nested link belongs to that link only: otherwise every link around it
+/// would walk and copy the same text, which is quadratic for deep nesting.
+fn own_text<'a>(element: ElementRef<'a>) -> impl Iterator<Item = &'a str> {
+    let mut next = element.first_child();
+    let mut depth = 0usize;
+    std::iter::from_fn(move || {
+        while let Some(node) = next {
+            let descend = match node.value() {
+                scraper::Node::Element(child) => child.name() != "a" && node.has_children(),
+                _ => false,
+            };
+            next = if descend {
+                depth += 1;
+                node.first_child()
+            } else {
+                let mut current = node;
+                loop {
+                    if let Some(sibling) = current.next_sibling() {
+                        break Some(sibling);
+                    }
+                    if depth == 0 {
+                        break None;
+                    }
+                    depth -= 1;
+                    current = current.parent()?;
+                }
+            };
+            if let scraper::Node::Text(text) = node.value() {
+                return Some(&**text);
+            }
+        }
+        None
+    })
 }
 
 fn has_rel(element: Element<'_>, value: &str) -> bool {
@@ -503,10 +558,18 @@ fn bounded_text<'a>(parts: impl IntoIterator<Item = &'a str>, limit: usize) -> O
     }
 }
 
+/// URLs already added to a document. Malformed references deduplicate by raw
+/// value; a set keeps that linear, as a page decides how many there are.
+#[derive(Default)]
+struct Seen {
+    links: HashSet<(Url, ResourceType)>,
+    malformed: HashSet<(String, ResourceType)>,
+}
+
 fn add_link(
     links: &mut Vec<ExtractedLink>,
     malformed: &mut Vec<MalformedLink>,
-    seen: &mut HashSet<(Url, ResourceType)>,
+    seen: &mut Seen,
     resolved: std::result::Result<Option<Url>, String>,
     value: &str,
     resource_type: ResourceType,
@@ -516,10 +579,7 @@ fn add_link(
         Ok(Some(url)) => url,
         Ok(None) => return,
         Err(error) => {
-            if !malformed
-                .iter()
-                .any(|link| link.url == value && link.resource_type == resource_type)
-            {
+            if seen.malformed.insert((value.to_owned(), resource_type)) {
                 malformed.push(MalformedLink {
                     url: value.to_owned(),
                     error,
@@ -531,7 +591,7 @@ fn add_link(
         }
     };
     url.set_fragment(None);
-    if seen.insert((url.clone(), resource_type)) {
+    if seen.links.insert((url.clone(), resource_type)) {
         links.push(ExtractedLink {
             url,
             link_text,
@@ -574,7 +634,7 @@ fn extract_sitemap(body: &str, base_url: &Url) -> Result<Document> {
     let mut document = Document::default();
     let mut stack = Vec::new();
     let mut location = None;
-    let mut seen = HashSet::new();
+    let mut seen = Seen::default();
     loop {
         let (namespace, event) = reader
             .read_resolved_event()
