@@ -780,11 +780,7 @@ impl Engine {
             )
             .min();
         if limit == Some(0) {
-            return Ok(if self.config.store.counts().await?.queued > 0 {
-                FinishReason::PageLimit
-            } else {
-                FinishReason::Completed
-            });
+            return self.out_of_work().await;
         }
         // An out-of-scope seed is never fetched, so its robots.txt must not be either:
         // that request would carry the configured headers to the seed's host.
@@ -855,11 +851,7 @@ impl Engine {
                 });
             }
             let Some((url, mut result)) = in_flight.next().await else {
-                return Ok(if self.config.store.counts().await?.queued > 0 {
-                    FinishReason::PageLimit
-                } else {
-                    FinishReason::Completed
-                });
+                return self.out_of_work().await;
             };
             let mut stop = false;
             if let Some(handler) = &self.config.handler {
@@ -906,6 +898,7 @@ impl Engine {
                 }
                 _ => Vec::new(),
             };
+            let discoveries = self.within_total_budget(discoveries).await?;
             let outcome = match &result {
                 Work::Page(page) if self.config.respect_robots && !page.document.may_index => {
                     Outcome::Skipped
@@ -984,6 +977,36 @@ impl Engine {
                 return Ok(FinishReason::Stopped);
             }
         }
+    }
+
+    /// Discoveries beyond an exhausted total budget are not queued, so an empty
+    /// queue does not mean the crawl is complete in that case.
+    async fn out_of_work(&self) -> Result<FinishReason> {
+        let exhausted = match self.config.max_pages_total {
+            Some(total) => self.config.store.budget().await?.attempted >= total,
+            None => false,
+        };
+        Ok(
+            if exhausted || self.config.store.counts().await?.queued > 0 {
+                FinishReason::PageLimit
+            } else {
+                FinishReason::Completed
+            },
+        )
+    }
+
+    /// URLs beyond the cumulative page budget would never be fetched. Stop
+    /// queueing them once attempted plus queued URLs fill that budget, so a
+    /// linked host cannot grow the frontier without bound.
+    async fn within_total_budget(&self, mut discoveries: Vec<CrawlUrl>) -> Result<Vec<CrawlUrl>> {
+        if let Some(total) = self.config.max_pages_total
+            && !discoveries.is_empty()
+        {
+            let attempted = self.config.store.budget().await?.attempted;
+            let queued = self.config.store.counts().await?.queued;
+            discoveries.truncate(total.saturating_sub(attempted.saturating_add(queued)));
+        }
+        Ok(discoveries)
     }
 
     async fn origin(&self, url: &Url) -> Result<Arc<Origin>> {

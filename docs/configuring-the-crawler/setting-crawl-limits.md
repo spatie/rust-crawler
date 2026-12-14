@@ -84,6 +84,8 @@ let mut crawl = Crawler::builder("https://example.com")?
 # }
 ```
 
+Once attempted and queued URLs together reach the total limit, newly discovered URLs are no longer added to the queue, as they would never be crawled. This keeps the queue from growing beyond the limit. A crawl whose total limit is used up finishes with `FinishReason::PageLimit`, even when its queue is empty. The per-execution `max_pages()` does not stop discoveries from being queued, so a later execution can still crawl them.
+
 ## Using the current crawl limit
 
 The `max_pages()` method limits how many URLs will be crawled in a single execution. This is especially useful when [crawling across multiple requests](/docs/rust-crawler/v1/advanced-usage/crawling-across-requests). This code will process up to 5 pages with each execution, without a total limit of pages to crawl.

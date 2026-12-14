@@ -70,3 +70,29 @@ async fn urls_longer_than_8192_bytes_are_not_crawled() {
         |event| matches!(event, CrawlEvent::Page { page, .. } if page.url.as_str().len() > 8192)
     ));
 }
+
+#[tokio::test]
+async fn total_page_budget_also_bounds_the_queue() {
+    let links: String = (0..1000)
+        .map(|i| format!("<a href='/page/{i}'>{i}</a>"))
+        .collect();
+    let fetcher = FakeFetcher::new()
+        .route("https://example.test/", FakeResponse::html(links.clone()))
+        .route("https://example.test/*", FakeResponse::html(links));
+    let events = events(
+        Crawler::builder("https://example.test/")
+            .unwrap()
+            .fetcher(fetcher.clone())
+            .respect_robots(false)
+            .max_pages_total(3)
+            .build()
+            .unwrap()
+            .crawl(),
+    )
+    .await;
+    let Some(CrawlEvent::Finished { progress, .. }) = events.last() else {
+        unreachable!()
+    };
+    assert_eq!(fetcher.requests().len(), 3);
+    assert!(progress.discovered <= 3, "{progress:?}");
+}

@@ -296,7 +296,7 @@ Pages at the maximum depth are fetched, but their discoveries are not scheduled.
 
 Execution and cumulative page/time limits default to unlimited. When combined, the tighter remaining budget wins. Zero pages is valid and fetches nothing. Reaching a limit with work remaining emits `PageLimit` or `TimeLimit` in `Finished`; also inspect its `error` for scheduler/storage failures.
 
-Page budgets count URL jobs, including HTTP/transport failures, MIME skips and noindex skips. Retries stay within one job. Scope, depth and robots refusals before fetching consume no attempt; neither do robots requests. Attempt slots are reserved before concurrent work to prevent overshoot.
+Page budgets count URL jobs, including HTTP/transport failures, MIME skips and noindex skips. Retries stay within one job. Scope, depth and robots refusals before fetching consume no attempt; neither do robots requests. Attempt slots are reserved before concurrent work to prevent overshoot. Once attempted plus queued URLs reach `max_pages_total`, further discoveries are not queued, and an exhausted total budget finishes with `PageLimit` even with an empty queue.
 
 The total limit requires reusing the same store. Reopen a checkpoint only after the previous stream ends, using the same seed and desired configuration. Never run crawls concurrently against the same shared store. Examples combining limits assume a fresh checkpoint and enough discoverable URLs.
 
