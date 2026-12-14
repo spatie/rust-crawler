@@ -234,7 +234,7 @@ Links and resources respect a valid `<base href>`; otherwise they resolve agains
 
 ### Malformed URLs
 
-Malformed references produce separate `MalformedUrl` events and do not suppress the containing page. They also appear in `document.malformed_links`. Within one document they deduplicate by raw URL and resource type, preserving the first link text. An anchor and an image with the same invalid URL produce two records. Only enabled types are reported. Anchor text is whitespace-normalized and capped at 512 characters; resources have no link text.
+Malformed references produce separate `MalformedUrl` events and do not suppress the containing page. They also appear in `document.malformed_links`. Within one document they deduplicate by raw URL and resource type, preserving the first link text. An anchor and an image with the same invalid URL produce two records. Only enabled types are reported. Anchor text is whitespace-normalized and capped at 512 characters, and excludes the text of nested links, like PHP; resources have no link text.
 
 Malformed references increment `Progress::malformed`, not network attempts or failed fetches, and are never enqueued. With robots enabled, document-level nofollow suppresses these events. Non-HTTP references are not crawl targets.
 

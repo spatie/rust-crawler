@@ -765,3 +765,28 @@ fn a_long_base_href_cannot_multiply_into_unbounded_urls() {
     assert!(!document.links.is_empty());
     assert!(bytes <= 8 * 1024 * 1024 + 100_100, "{bytes}");
 }
+
+#[test]
+fn nested_link_text_belongs_to_the_innermost_link_only() {
+    let document = extract(
+        HtmlExtractor::default(),
+        "<svg><a href='/outer'>outer <g>text</g><a href='/inner'>inner</a> tail</a></svg>",
+    );
+    let text: Vec<_> = document
+        .links
+        .iter()
+        .map(|link| (link.url.path(), link.link_text.as_deref()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("/outer", Some("outer text tail")),
+            ("/inner", Some("inner"))
+        ]
+    );
+    // Deep nesting stays linear instead of walking every subtree per link.
+    let nested = format!("<svg>{}</svg>", "<a href='/x'>".repeat(20_000));
+    let started = std::time::Instant::now();
+    extract(HtmlExtractor::default(), &nested);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}

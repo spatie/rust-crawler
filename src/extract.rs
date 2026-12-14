@@ -479,10 +479,46 @@ impl<'a> Element<'a> {
 
     fn text(self, limit: usize) -> Option<String> {
         match self {
-            Self::Dom(element) => bounded_text(element.text(), limit),
+            Self::Dom(element) => bounded_text(own_text(element), limit),
             Self::Stream(element) => bounded_text([element.text.as_str()], limit),
         }
     }
+}
+
+/// The text of an element, read lazily so it stops at the length limit. Text
+/// of a nested link belongs to that link only: otherwise every link around it
+/// would walk and copy the same text, which is quadratic for deep nesting.
+fn own_text<'a>(element: ElementRef<'a>) -> impl Iterator<Item = &'a str> {
+    let mut next = element.first_child();
+    let mut depth = 0usize;
+    std::iter::from_fn(move || {
+        while let Some(node) = next {
+            let descend = match node.value() {
+                scraper::Node::Element(child) => child.name() != "a" && node.has_children(),
+                _ => false,
+            };
+            next = if descend {
+                depth += 1;
+                node.first_child()
+            } else {
+                let mut current = node;
+                loop {
+                    if let Some(sibling) = current.next_sibling() {
+                        break Some(sibling);
+                    }
+                    if depth == 0 {
+                        break None;
+                    }
+                    depth -= 1;
+                    current = current.parent()?;
+                }
+            };
+            if let scraper::Node::Text(text) = node.value() {
+                return Some(&**text);
+            }
+        }
+        None
+    })
 }
 
 fn has_rel(element: Element<'_>, value: &str) -> bool {
