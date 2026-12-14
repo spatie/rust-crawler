@@ -104,7 +104,7 @@ HTTP errors produce `Failed`, not `Page`. Transport failures have no response.
 
 When extracting resources (images, scripts, stylesheets, and Open Graph images), the crawler respects the `<base href>` tag in the HTML. If a page contains `<base href="https://example.com/assets/">`, relative resource URLs will be resolved against that base URL instead of the page URL.
 
-Links (`<a>` tags) also respect `<base href>`.
+Links (`<a>` tags) also respect `<base href>`. Because every relative reference repeats the base URL, at most 8 MiB of resolved URLs are extracted from one document; later links and resources are ignored.
 
 ## Malformed URLs
 

@@ -230,7 +230,7 @@ Configure optional resource extraction on `HtmlExtractor` and pass it to the cra
 
 The first discovery determines `CrawlUrl::resource_type`. Successful pages expose `page.discovered.resource_type`; failures expose `url.resource_type`. `page.document.links` describes resources extracted from that response. Deduplication is by URL identity, not resource type. Broken-image 404s produce `Failed`, whose response retains status and body; transport failures have no response. Rust has no `foundUrls()` method; collect events instead.
 
-Links and resources respect a valid `<base href>`; otherwise they resolve against the final response URL.
+Links and resources respect a valid `<base href>`; otherwise they resolve against the final response URL. Because every relative reference repeats the base URL, at most 8 MiB of resolved URLs are extracted from one document; later links and resources are ignored.
 
 ### Malformed URLs
 

@@ -12,6 +12,7 @@ All notable changes to `spatie-crawler` will be documented in this file.
 - Limit the cookies that responses can store: 50 per domain, 3,000 in total, 50 per response and 4,096 bytes per cookie.
 - Refuse response cookies set for a public suffix such as `Domain=com` or `Domain=co.uk`.
 - Parse responses without a `Content-Type` that start with an XML declaration as XML, so CDATA text never becomes links.
+- Extract at most 8 MiB of resolved URLs per document, so a long `<base href>` cannot multiply into unbounded memory.
 
 ## 0.2.6 - 2026-12-14
 

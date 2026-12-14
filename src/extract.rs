@@ -11,6 +11,11 @@ use crate::{Error, Result};
 
 mod streaming;
 
+/// Every relative link repeats the base URL, so the resolved URLs of a page
+/// can take far more memory than the page itself. Links beyond this many bytes
+/// of resolved URLs per document are dropped.
+const MAX_URL_BYTES_PER_DOCUMENT: usize = 8 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceType {
@@ -238,8 +243,12 @@ impl HtmlExtractor {
             canonical_href.and_then(|href| resolve_http_url(&base, href).ok().flatten());
 
         let mut seen = HashSet::new();
+        let mut remaining_url_bytes = MAX_URL_BYTES_PER_DOCUMENT;
         for element in elements {
             let mut add = |value: &str, resource_type, link_text| {
+                if remaining_url_bytes == 0 {
+                    return;
+                }
                 if resource_type != ResourceType::Link && !self.resources.contains(&resource_type) {
                     return;
                 }
@@ -250,6 +259,9 @@ impl HtmlExtractor {
                     return;
                 }
                 let resolved = resolve_http_url(&base, value);
+                if let Ok(Some(url)) = &resolved {
+                    remaining_url_bytes = remaining_url_bytes.saturating_sub(url.as_str().len());
+                }
                 if resource_type == ResourceType::Link
                     && match &resolved {
                         Ok(Some(url)) => url.path().contains("/tel:"),

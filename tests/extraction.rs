@@ -748,3 +748,20 @@ fn xml_without_a_media_type_is_never_parsed_as_html() {
     assert!(document.is_sitemap);
     assert_eq!(document.links[0].url.as_str(), "https://example.test/a");
 }
+
+#[test]
+fn a_long_base_href_cannot_multiply_into_unbounded_urls() {
+    let links: String = (0..1500).map(|i| format!("<a href='{i}'>l</a>")).collect();
+    let body = format!(
+        "<base href='https://origin.test/{}/'>{links}",
+        "a".repeat(100_000)
+    );
+    let document = extract(HtmlExtractor::default(), &body);
+    let bytes: usize = document
+        .links
+        .iter()
+        .map(|link| link.url.as_str().len())
+        .sum();
+    assert!(!document.links.is_empty());
+    assert!(bytes <= 8 * 1024 * 1024 + 100_100, "{bytes}");
+}
