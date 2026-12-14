@@ -2,6 +2,12 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## 0.2.6 - 2026-12-14
+
+- Update htmd to 0.7, html5ever to 0.40.1 and lol_html to 3.0.3.
+- Migrate streaming extraction to lol_html's settings builder without changing handler order or DOM fallback behavior.
+- Add regression coverage for entity decoding, empty attributes, Unicode HTML serialization and Markdown table and code-block formatting.
+
 ## 0.2.3 - 2026-12-02
 
 - Update htmd to 0.6, rusqlite to 0.43, scraper to 0.29, quick-xml to 0.42 and tokio-tungstenite to 0.30.
