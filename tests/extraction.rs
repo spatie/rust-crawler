@@ -12,6 +12,69 @@ fn extract(extractor: HtmlExtractor, body: &str) -> Document {
 }
 
 #[test]
+fn response_dom_preserves_unicode_html_and_scraper_types() {
+    let response = spatie_crawler::FetchResponse::new(
+        Url::parse("https://origin.test/").unwrap(),
+        200,
+        "<a href='/café?x=1&amp;y=2'>Café 🦀 &amp; tea</a>",
+    );
+    let dom: scraper::Html = response.dom();
+    let selector = scraper::Selector::parse("a").unwrap();
+    assert_eq!(
+        dom.select(&selector).next().unwrap().html(),
+        "<a href=\"/café?x=1&amp;y=2\">Café 🦀 &amp; tea</a>"
+    );
+}
+
+#[test]
+fn streaming_and_dom_discovery_agree_on_entities_and_empty_attributes() {
+    let html = format!(
+        "<p>{}</p><html lang='nl'><title>Café &amp; 🦀</title>\
+         <meta name=description content='&notit; &#x80; &quot;quoted&quot;'>\
+         <base href='/assets/'><a HREF='child?x=&notit;&amp;y=&#49;' rel>\
+         Café <b>&notit; &#x1f980;</b></a><img src='/photo' alt>",
+        "é🦀".repeat(4096)
+    );
+    let streamed = extract(HtmlExtractor::default().extract_all(), &html);
+    let mut dom = extract(HtmlExtractor::default().extract_all().markdown(true), &html);
+    dom.markdown = None;
+    assert_eq!(
+        serde_json::to_value(&streamed).unwrap(),
+        serde_json::to_value(&dom).unwrap()
+    );
+    assert_eq!(
+        streamed.links[0].url.as_str(),
+        "https://origin.test/assets/child?x=&notit;&y=1"
+    );
+    assert_eq!(streamed.links[0].link_text.as_deref(), Some("Café ¬it; 🦀"));
+}
+
+#[test]
+fn markdown_preserves_padded_tables_and_unicode() {
+    let document = extract(
+        HtmlExtractor::default().markdown(true),
+        "<table><tr><th>City</th><th>X</th></tr>\
+         <tr><td>Café 🦀</td><td>é</td></tr></table>",
+    );
+    assert_eq!(
+        document.markdown.as_deref(),
+        Some("| City   | X |\n| ------ | - |\n| Café 🦀 | é |")
+    );
+}
+
+#[test]
+fn markdown_keeps_bare_pre_unfenced_and_code_blocks_fenced() {
+    let document = extract(
+        HtmlExtractor::default().markdown(true),
+        "<pre>bare &lt;tag&gt;\n  é 🦀</pre><pre><code>let x = 1;\n</code></pre>",
+    );
+    assert_eq!(
+        document.markdown.as_deref(),
+        Some("bare <tag>\n  é 🦀\n\n```\nlet x = 1;\n```")
+    );
+}
+
+#[test]
 fn resolves_asymmetric_base_urls_and_keeps_first_text() {
     let document = extract(
         HtmlExtractor::default(),

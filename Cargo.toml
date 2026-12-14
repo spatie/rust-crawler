@@ -1,6 +1,6 @@
 [package]
 name = "spatie-crawler"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Spatie <info@spatie.be>"]
@@ -27,10 +27,10 @@ bytes = { version = "1", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 globset = "0.4"
-html5ever = "0.35"
-htmd = "0.6"
+html5ever = "0.40.1"
+htmd = "0.7"
 httpdate = "1"
-lol_html = "2.9"
+lol_html = "3.0.3"
 quick-xml = { version = "0.42", features = ["serialize"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset", "gzip", "brotli", "deflate", "stream", "cookies", "json"] }
