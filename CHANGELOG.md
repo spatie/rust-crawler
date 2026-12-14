@@ -2,6 +2,10 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## Unreleased
+
+- Only fetch robots.txt for sitemap discovery when the seed is in crawl scope.
+
 ## 0.2.6 - 2026-12-14
 
 - Update htmd to 0.7, html5ever to 0.40.1 and lol_html to 3.0.3.

@@ -40,7 +40,7 @@ let crawler = crawler.respect_robots(true);
 # }
 ```
 
-Link-level nofollow is separate. Sitemap discovery can still fetch robots.txt.
+Link-level nofollow is separate. Sitemap discovery can still fetch robots.txt, but only when the seed itself is in crawl scope. An out-of-scope seed is never requested, and neither is its robots.txt.
 
 ## Accepting nofollow links
 

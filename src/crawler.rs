@@ -780,7 +780,9 @@ impl Engine {
                 FinishReason::Completed
             });
         }
-        if self.config.discover_sitemaps {
+        // An out-of-scope seed is never fetched, so its robots.txt must not be either:
+        // that request would carry the configured headers to the seed's host.
+        if self.config.discover_sitemaps && self.config.scope.should_crawl(&self.config.seed) {
             let origin = self.origin(&self.config.seed).await?;
             let robots = robots(&self.config, &origin, &self.config.seed).await;
             let mut sitemaps = robots.sitemaps.clone();

@@ -64,7 +64,7 @@ The crawler runs extraction on Tokio's blocking pool. A replacement extractor sh
 
 ### Sitemaps and mapping
 
-`discover_sitemaps(true)` reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. To start from a known sitemap, use its URL as the seed. The default extractor parses XML sitemap responses without extra setup; custom extractors need to preserve XML support.
+`discover_sitemaps(true)` reads `Sitemap` declarations from the seed origin's robots.txt and probes `/sitemap.xml`. Neither is requested when the seed is outside the crawl scope. To start from a known sitemap, use its URL as the seed. The default extractor parses XML sitemap responses without extra setup; custom extractors need to preserve XML support.
 
 Sitemap locations use `ResourceType::Sitemap`; page locations use `Link`. Nesting sitemaps does not increase HTML link depth. Normal scope and crawl limits apply. A 404 for a sitemap probe is a skip.
 
