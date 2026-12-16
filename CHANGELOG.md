@@ -2,6 +2,11 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## 0.3.2 - 2026-12-16
+
+- Update reqwest to 0.13 and htmd to 0.8. HTTPS certificate verification now uses the platform trust store through reqwest's Rustls backend.
+- Re-exported HTTP header types remain compatible; Markdown conversion uses htmd's updated parser.
+
 ## 0.3.1 - 2026-12-16
 
 - Update base64 to 0.23 and rusqlite to 0.44, including bundled SQLite 3.55.0.

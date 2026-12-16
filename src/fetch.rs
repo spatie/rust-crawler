@@ -369,7 +369,7 @@ impl HttpFetcherBuilder {
                 stored: Mutex::default(),
             }))
             .no_proxy()
-            .danger_accept_invalid_certs(self.accept_invalid_certificates)
+            .tls_danger_accept_invalid_certs(self.accept_invalid_certificates)
             .dns_resolver(Arc::new(GuardedResolver {
                 allow_private: self.allow_private,
             }));
