@@ -2,6 +2,11 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## 0.3.1 - 2026-12-16
+
+- Update base64 to 0.23 and rusqlite to 0.44, including bundled SQLite 3.55.0.
+- Preserve Basic authentication, binary response serialization and durable checkpoint behavior with the updated dependencies.
+
 ## 0.3.0 - 2026-12-14
 
 - Only fetch robots.txt for sitemap discovery when the seed is in crawl scope.
