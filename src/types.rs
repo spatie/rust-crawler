@@ -119,7 +119,7 @@ pub struct TransferStatistics {
 
 impl TransferStatistics {
     pub fn download_bytes_per_second(&self) -> Option<f64> {
-        (self.total_ms > 0).then(|| self.downloaded_bytes as f64 * 1000.0 / self.total_ms as f64)
+        (self.total_ms > 0).then_some(self.downloaded_bytes as f64 * 1000.0 / self.total_ms as f64)
     }
 }
 

@@ -2,6 +2,11 @@
 
 All notable changes to `spatie-crawler` will be documented in this file.
 
+## 0.3.3 - 2026-12-27
+
+- Keep transfer-rate calculation compatible with Rust 1.101's Clippy checks.
+- Refresh compatible dependencies without changing the crawler API.
+
 ## 0.3.2 - 2026-12-16
 
 - Update reqwest to 0.13 and htmd to 0.8. HTTPS certificate verification now uses the platform trust store through reqwest's Rustls backend.
